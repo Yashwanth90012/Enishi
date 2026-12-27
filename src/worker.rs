@@ -35,6 +35,7 @@ impl Actor {
     fn work(&self, job: Job) -> Result<Message> {
         let mut sender = &self.role;
         let payload = match job.action.as_str() {
+            "attest" => crate::live::solve_challenge(&job.task, &job.input)?,
             "discover" => {
                 let candidates = serde_json::from_value::<Vec<_>>(job.input["candidates"].clone())?;
                 let excluded = serde_json::from_value(job.input["excluded"].clone())?;
@@ -67,16 +68,40 @@ impl Actor {
         ))
     }
 }
-pub async fn run(port: u16, sid: String, role: String, delay: u64) -> Result<()> {
+pub fn normalize_base_url(port: u16, url: Option<String>) -> Result<String> {
+    match url {
+        Some(raw) => {
+            let trimmed = raw.trim().trim_end_matches('/');
+            let ok = trimmed.starts_with("https://")
+                || trimmed.starts_with("http://127.0.0.1:")
+                || trimmed.starts_with("http://localhost:")
+                || trimmed == "http://127.0.0.1"
+                || trimmed == "http://localhost";
+            if !ok || trimmed.contains(' ') || trimmed.contains('@') {
+                return Err(Invalid("worker --url must use https:// or local loopback"));
+            }
+            Ok(trimmed.to_string())
+        }
+        None => Ok(format!("http://127.0.0.1:{port}")),
+    }
+}
+pub async fn run(
+    port: u16,
+    url: Option<String>,
+    sid: String,
+    role: String,
+    delay: u64,
+) -> Result<()> {
     if sid.len() != 32 || !sid.bytes().all(|c| c.is_ascii_hexdigit()) || delay > 3500 {
         return Err(Invalid("invalid session or delay"));
     }
+    let origin = normalize_base_url(port, url)?;
     let key = Passport::generate();
     let p = profile(&role, key.public().to_owned())?;
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
-        .timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| Invalid("worker HTTP setup failed"))?;
     let a = Actor {
@@ -84,7 +109,7 @@ pub async fn run(port: u16, sid: String, role: String, delay: u64) -> Result<()>
         sid: sid.clone(),
         key,
         client,
-        base: format!("http://127.0.0.1:{port}/live/{sid}"),
+        base: format!("{origin}/live/{sid}"),
     };
     let mut ticket = String::new();
     std::io::stdin().read_line(&mut ticket)?;
@@ -95,6 +120,14 @@ pub async fn run(port: u16, sid: String, role: String, delay: u64) -> Result<()>
         .as_str()
         .ok_or(Invalid("enrollment rejected"))?;
     println!("{} enrolled, PID {}", a.role, std::process::id());
+    if let Some(list) = enrolled["challenges"].as_array() {
+        for item in list {
+            let job: Job = serde_json::from_value(item.clone())?;
+            let msg = a.work(job)?;
+            let res = a.post("message", token, &msg).await?;
+            println!("{} attest {} {}", a.role, msg.header.recipient, res);
+        }
+    }
     loop {
         let reply = a
             .post("message", token, &a.sign("heartbeat", Value::Null))

@@ -39,6 +39,14 @@ export function describe({ kind, detail: d }: EventRow) {
       return who + " assigned " + d.task;
     case "registration":
       return who + " · both signatures verified";
+    case "attestation":
+      return (
+        who +
+        " · " +
+        d.capability +
+        " " +
+        (d.passed ? "attested" : "attestation failed")
+      );
     case "network":
       return (
         who +
@@ -306,6 +314,63 @@ export function Switch({ role, live }: { role: string; live: Live }) {
     </button>
   );
 }
+export function DiscoveryFeed({ events }: { events: EventRow[] }) {
+  const rows = events.filter((e) => e.kind === "discovery").slice(-3).reverse();
+  if (!rows.length) return null;
+  return (
+    <section className="glass discovery">
+      <div className="row">
+        <h3>
+          <ScanLine />
+          Autonomous discovery
+        </h3>
+        <small>{rows.length} recent decision{rows.length === 1 ? "" : "s"}</small>
+      </div>
+      {rows.map((e) => {
+        const d = e.detail;
+        return (
+          <div className="discBlock" key={e.hash}>
+            <div className="row discHead">
+              <b>
+                Task: <code>{d.task}</code> →{" "}
+                <span className={d.selected ? "jade" : "alert"}>
+                  {d.selected ? names[d.selected] || d.selected : "No eligible partner"}
+                </span>
+              </b>
+              <small>{d.rule}</small>
+            </div>
+            <div className="discGrid">
+              {(d.candidates || []).map((c: Data) => {
+                const chosen = c.reason === "selected";
+                return (
+                  <div
+                    key={c.id}
+                    className={"discRow " + (chosen ? "chosen" : "rejected")}
+                  >
+                    <div>
+                      <b>{names[c.id] || c.name || c.id}</b>
+                      <small>
+                        {c.attested ? "Attested" : "Unverified"} ·{" "}
+                        {c.available ? "Online" : "Offline"} ·{" "}
+                        {(c.permissions || []).join(", ") || "No perms"}
+                      </small>
+                    </div>
+                    <div className="discRight">
+                      <span className="discScore">{score(c.score)}</span>
+                      <span className={"pill " + (chosen ? "ok" : "no")}>
+                        {c.reason}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
 export function Passport({
   role,
   live,
@@ -328,6 +393,7 @@ export function Passport({
   const history = live.events.filter(
     (e) => e.kind === "verification" && e.detail.agent === role,
   );
+  const verifiedCaps: string[] = p?.verified_capabilities || [];
   const danger =
     !base.includes(role) ||
     live.events.some(
@@ -346,7 +412,7 @@ export function Passport({
         <div className="row">
           <h3>
             <ShieldCheck />
-            Quantum Trust Passport
+            Agent Profile &amp; Trust Passport
           </h3>
           <button className="icon" onClick={close} aria-label="Close passport">
             <X />
@@ -360,14 +426,16 @@ export function Passport({
               {w.state} {p && " · " + p.owner}
             </small>
           </div>
-          <Switch role={role} live={live} />
+          <span className={"pill " + (w.state === "ONLINE" ? "ok" : "muted")}>
+            {w.state}
+          </span>
         </div>
         {m ? (
           <>
             <div className="pairs">
               {[
+                ["Owner", p.owner],
                 ["Trust score", score(m.reputation.score)],
-                ["Capability", p.capabilities.join(", ") || "None"],
                 ["Permissions", p.permissions.join(", ") || "None"],
                 [
                   "Last heartbeat",
@@ -390,6 +458,21 @@ export function Passport({
                 </div>
               ))}
             </div>
+            <h3>Capabilities</h3>
+            <div className="capList">
+              {(p.capabilities || []).length === 0 ? (
+                <small>None claimed</small>
+              ) : (
+                p.capabilities.map((cap: string) => {
+                  const ok = verifiedCaps.includes(cap);
+                  return (
+                    <span key={cap} className={"pill " + (ok ? "ok" : "warn")}>
+                      {cap} · {ok ? "Verified" : "Unverified"}
+                    </span>
+                  );
+                })
+              )}
+            </div>
             <p>Public fingerprint</p>
             <code>{p.fingerprint}</code>
             <h3>Verified work history</h3>
@@ -402,8 +485,8 @@ export function Passport({
           </>
         ) : (
           <p>
-            Switch on this worker to enroll its keys and request a signed
-            heartbeat.
+            This worker has not enrolled yet. Workers join automatically via
+            authenticated registration and capability attestation.
           </p>
         )}
       </div>

@@ -9,10 +9,14 @@ function processes() {
     .split("\n")
     .filter((line) => line.toLowerCase().includes('"enishi.exe"')).length;
 }
-test("empty network", async ({ page }) => {
+test("autonomous enrollment and cleanup", async ({ page }) => {
   page.on("pageerror", (err) => console.log(err.message));
+  const before = process.platform === "win32" ? processes() : undefined;
   await page.goto("/");
-  await expect(page.getByText("Agent controls")).toBeVisible();
+  await expect(page.getByText("Enrolled agents")).toBeVisible();
+  // All 6 predefined workers self-enroll autonomously without manual ON/OFF switches.
+  await expect(page.getByText("6 registered")).toBeVisible({ timeout: 30000 });
+  await expect(page.getByRole("switch")).toHaveCount(0);
   await page.evaluate(() => document.fonts.ready);
   await page.screenshot({
     path: "test-results/empty.png",
@@ -23,11 +27,7 @@ test("empty network", async ({ page }) => {
     path: "test-results/small.png",
     animations: "disabled",
   });
-  const before = process.platform === "win32" ? processes() : undefined;
-  const coach = page.getByRole("switch", { name: "Learning Coach" });
-  await coach.click();
-  await expect(coach).toHaveAttribute("aria-checked", "true");
-  if (before !== undefined) await expect.poll(processes).toBe(before + 1);
+  if (before !== undefined) await expect.poll(processes).toBe(before + 6);
   await page.goto("about:blank");
   if (before !== undefined) await expect.poll(processes).toBe(before);
 });

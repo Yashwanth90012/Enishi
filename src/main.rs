@@ -22,7 +22,7 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    /// Live HTTP actor. Reads the scoped invitation from stdin.
+    /// Live HTTP/HTTPS actor. Reads the scoped invitation from stdin.
     Worker {
         #[arg(long)]
         session: String,
@@ -30,6 +30,9 @@ enum Command {
         role: String,
         #[arg(long, default_value_t = 8000)]
         port: u16,
+        /// Optional server base URL (e.g. https://enishi-observatory.onrender.com) for external HTTPS join.
+        #[arg(long)]
+        url: Option<String>,
         #[arg(long, default_value_t = 200)]
         delay_ms: u64,
     },
@@ -128,8 +131,9 @@ async fn main() -> Result<()> {
             session,
             role,
             port,
+            url,
             delay_ms,
-        } => return enishi::worker::run(port, session, role, delay_ms).await,
+        } => return enishi::worker::run(port, url, session, role, delay_ms).await,
         Command::Serve { port } => return api::serve(port).await,
         Command::Verify { file, key } => return verify(file, key),
         Command::Baseline => vec![Scenario::Baseline],

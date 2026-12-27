@@ -10,6 +10,8 @@ pub struct Profile {
     pub public_key: String,
     pub fingerprint: String,
     pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub verified_capabilities: Vec<String>,
     pub permissions: Vec<String>,
     pub available: bool,
 }
@@ -66,6 +68,7 @@ impl Registry {
                 fingerprint: hash(&public_key),
                 public_key,
                 capabilities: vec![skill.into()],
+                verified_capabilities: vec![skill.into()],
                 permissions: perms.iter().map(|s| s.to_string()).collect(),
                 available,
             },

@@ -26,7 +26,13 @@ import {
   Pause,
 } from "lucide-react";
 import { Knot, Avatar, edu, fin, names, base } from "./art";
-import { Plot, Passport, Switch, Timeline, describe } from "./graph";
+import {
+  Plot,
+  Passport,
+  Timeline,
+  DiscoveryFeed,
+  describe,
+} from "./graph";
 import { useLive, Live, Data, EventRow } from "./runtime";
 import "./style.css";
 
@@ -51,19 +57,38 @@ function Roster({
   inspect: (r: string) => void;
   go: () => void;
 }) {
+  const [inviteRole, setInviteRole] = useState("abacus");
+  const [inviteTicket, setInviteTicket] = useState("");
+  const [copied, setCopied] = useState(false);
   const additional = Object.keys(live.status!.workers).filter(
     (r) =>
       !base.includes(r) &&
       (live.status!.agents[r] || health(live, r) !== "OFFLINE"),
   );
+  const vacant = Object.keys(live.status!.workers).filter(
+    (r) => !live.status!.agents[r] && health(live, r) === "OFFLINE",
+  );
+  const requestInvite = () =>
+    live.act("invite", async () => {
+      const target = vacant.includes(inviteRole) ? inviteRole : vacant[0];
+      if (!target) return;
+      const res = await live.cmd({ op: "invite", role: target });
+      setInviteRole(target);
+      setInviteTicket(res.ticket);
+      setCopied(false);
+    });
+  const cliCmd =
+    inviteTicket && live.id
+      ? `echo ${inviteTicket} | enishi worker --url ${window.location.origin} --session ${live.id} --role ${inviteRole}`
+      : "";
   return (
     <aside className="glass panel roster">
       <div className="row">
         <h3>
           <Users />
-          Agent controls
+          Enrolled agents
         </h3>
-        <small>{Object.keys(live.status!.agents).length} enrolled</small>
+        <small>{Object.keys(live.status!.agents).length} registered</small>
       </div>
       {[edu, fin, additional].map(
         (group, i) =>
@@ -72,19 +97,33 @@ function Roster({
               <h4>{["Education", "Finance", "Arena"][i]}</h4>
               {group.map((role) => {
                 const state = health(live, role);
+                const ag = live.status!.agents[role];
+                const claimed = ag?.profile?.capabilities?.length || 0;
+                const attested =
+                  ag?.profile?.verified_capabilities?.length || 0;
                 return (
                   <div className="worker" key={role}>
                     <button className="identity" onClick={() => inspect(role)}>
-                      <Avatar role={role} />
+                      <Avatar role={role} threat={!base.includes(role)} />
                       <span>
                         {names[role]} <ArrowUpRight />
                         <small className={state}>
                           <i />
                           {state.toLowerCase()}
+                          {ag && claimed > 0 && (
+                            <>
+                              {" "}
+                              · {attested}/{claimed} attested
+                            </>
+                          )}
                         </small>
                       </span>
                     </button>
-                    <Switch role={role} live={live} />
+                    {ag && (
+                      <span className="workerScore">
+                        {Number(ag.reputation.score.toFixed(1))}
+                      </span>
+                    )}
                   </div>
                 );
               })}
@@ -95,6 +134,52 @@ function Roster({
         Open live mission
         <ArrowRight />
       </button>
+      {vacant.length > 0 && (
+        <details className="inviteBox">
+          <summary>Join external worker (HTTPS CLI)</summary>
+          <p className="inviteHint">
+            Generate a single-use scoped ticket and pass it via stdin to the
+            standalone Rust worker binary.
+          </p>
+          <div className="inviteControls">
+            <select
+              aria-label="External worker role"
+              value={vacant.includes(inviteRole) ? inviteRole : vacant[0]}
+              onChange={(e) => {
+                setInviteRole(e.target.value);
+                setInviteTicket("");
+              }}
+            >
+              {vacant.map((r) => (
+                <option key={r} value={r}>
+                  {names[r]} ({r})
+                </option>
+              ))}
+            </select>
+            <button
+              className="secondaryBtn"
+              disabled={!!live.busy || live.status!.current?.state === "running"}
+              onClick={requestInvite}
+            >
+              Create invite
+            </button>
+          </div>
+          {inviteTicket && (
+            <div className="ticketOut">
+              <code>{cliCmd}</code>
+              <button
+                className="link"
+                onClick={() => {
+                  navigator.clipboard?.writeText(cliCmd).catch(() => {});
+                  setCopied(true);
+                }}
+              >
+                <Copy /> {copied ? "Copied" : "Copy command"}
+              </button>
+            </div>
+          )}
+        </details>
+      )}
     </aside>
   );
 }
@@ -232,9 +317,19 @@ function Mission({
           </div>
         ))
       )}
+      <div className="modeBanner">
+        <span className="pill muted">
+          {l.status?.reasoning_status?.hosted_ai_enabled
+            ? "AI enabled · " +
+              (l.status.reasoning_status.calls_budget -
+                l.status.reasoning_status.calls_used) +
+              " calls left"
+            : "Offline deterministic · no paid inference"}
+        </span>
+      </div>
       <p>
-        Starts the {domain} team and checks the selected evidence. No paid
-        inference.
+        Agents discover qualified partners automatically after capability
+        attestation. Deterministic checks verify every score and calculation.
       </p>
       <button
         className="primary"
@@ -617,6 +712,20 @@ function App() {
     ? Object.values<Data>(l.status!.workers).filter((x) => x.state === "ONLINE")
         .length
     : 0;
+  const enrolledCount = ready ? Object.keys(l.status!.agents).length : 0;
+  const verifiedCapsCount = ready
+    ? Object.values<Data>(l.status!.agents).reduce(
+        (sum, a) => sum + (a.profile?.verified_capabilities?.length || 0),
+        0,
+      )
+    : 0;
+  const runsCount = l.events.filter((e) => e.kind === "terminal").length;
+  const blockedCount = l.events.filter(
+    (e) =>
+      (e.kind === "network" && e.detail.response !== "accepted") ||
+      (e.kind === "verification" && !e.detail.accepted),
+  ).length;
+  const aiStatus = l.status?.reasoning_status;
   return (
     <div className={reduce ? "reduced" : ""}>
       <header>
@@ -684,7 +793,11 @@ function App() {
                   <span>
                     Sandbox <code>{l.id.slice(0, 8)}</code>
                   </span>
-                  <span>Offline reasoning</span>
+                  <span>
+                    {aiStatus?.hosted_ai_enabled
+                      ? "AI mode ready"
+                      : "Offline deterministic"}
+                  </span>
                   <span>{online} online</span>
                 </>
               )}
@@ -697,6 +810,30 @@ function App() {
             </button>
           </div>
         </div>
+        {ready && (
+          <div className="statsStrip" aria-label="Platform statistics">
+            <div>
+              <b>{enrolledCount}</b>
+              <small>Enrolled</small>
+            </div>
+            <div>
+              <b>{verifiedCapsCount}</b>
+              <small>Verified caps</small>
+            </div>
+            <div>
+              <b>{online}</b>
+              <small>Online</small>
+            </div>
+            <div>
+              <b>{runsCount}</b>
+              <small>Missions</small>
+            </div>
+            <div>
+              <b className={blockedCount > 0 ? "alert" : ""}>{blockedCount}</b>
+              <small>Blocked</small>
+            </div>
+          </div>
+        )}
         {running && (
           <div className="stopbar" role="status">
             <span>
@@ -742,10 +879,15 @@ function App() {
                     <Arena l={l} start={start} />
                   )}
                 </div>
-                <Timeline
-                  title={tab === 2 ? "Incident timeline" : "Network activity"}
-                  events={l.events}
-                />
+                <div className="lowerStack">
+                  {(tab === 1 || tab === 2) && (
+                    <DiscoveryFeed events={l.events} />
+                  )}
+                  <Timeline
+                    title={tab === 2 ? "Incident timeline" : "Network activity"}
+                    events={l.events}
+                  />
+                </div>
               </div>
             )}
             {inspect && (

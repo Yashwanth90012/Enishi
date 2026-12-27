@@ -23,10 +23,14 @@ pub fn rank(
     let mut rows = vec![];
     for (p, score) in candidates {
         let score = *score;
+        let attested = p.verified_capabilities.iter().any(|x| x == task);
+        let claimed = p.capabilities.iter().any(|x| x == task);
         let reason = if excluded.contains(&p.id) {
             "failed verification; excluded"
-        } else if !p.capabilities.iter().any(|x| x == task) {
+        } else if !claimed {
             "missing capability"
+        } else if !attested {
+            "capability unverified"
         } else if !p.permissions.contains(&format!("read:{task}")) {
             "tool not authorized"
         } else if !p.available {
@@ -39,7 +43,15 @@ pub fn rank(
             }
             "eligible"
         };
-        rows.push(json!({"id":p.id,"score":score,"reason":reason}));
+        rows.push(json!({
+            "id": p.id,
+            "name": p.name,
+            "score": score,
+            "available": p.available,
+            "attested": attested,
+            "permissions": p.permissions,
+            "reason": reason
+        }));
     }
     let winner = best.map(|(id, _)| id);
     for row in &mut rows {

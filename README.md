@@ -22,10 +22,11 @@ cargo run --locked -- serve --port 8000
 
 Use `npm.cmd` on Windows if script execution is restricted. Open [localhost](http://127.0.0.1:8000/) and keep the terminal running. Unset PORT if it overrides the CLI port. The same Axum process serves the built app and API.
 
-1. Switch on Learning Coach, Assessment Analyst and Curriculum Specialist. Click a connected agent to inspect its enrolled keys and work history.
-2. Start Education, inspect the rubric and follow the signed evidence. Try Finance for the invoice discrepancy. Starting a mission brings required workers online automatically. STOP cancels pending work.
-3. In Attack Arena, try each attack and the separate classical-key test. Use a fresh sandbox before repeating Rogue Specialist so the prior penalty does not exclude it. Disable replacement to see a safe halt.
+1. Opening a fresh sandbox automatically launches the 6 predefined honest workers (`coach`, `analyst`, `specialist`, `fin`, `supply`, `dock`), which self-enroll through authenticated registration, complete bounded capability attestation challenges, and report live heartbeats. Click any agent to inspect its full profile (owner, verified/unverified capabilities, permissions, Ed25519 + ML-DSA-65 keys, and work history).
+2. Start Education, inspect the rubric, and review the **Autonomous discovery** panel showing every candidate considered and why each partner was selected or rejected. Try Finance for the invoice discrepancy. STOP cancels pending work.
+3. In Attack Arena, try each attack (`Impostor`, `Review Ring`, `Rogue Specialist`) and the separate classical-key test. Use a fresh sandbox before repeating Rogue Specialist so the prior penalty does not exclude it. Disable replacement to see a safe halt.
 4. In Trust Receipts, verify the original and challenge an altered copy. Save both the JSON and public authority pin before leaving. Closing or refreshing the page ends the session.
+5. To join an external Rust worker over HTTPS, open *Join external worker (HTTPS CLI)* in the Network rail, create a scoped single-use invite ticket, and pipe it via stdin to `enishi worker --url https://... --session <ID> --role <ROLE>`.
 
 Run `npm --prefix web test` after both builds with Chrome installed and port 18326 free. Playwright starts its own debug server and captures [mobile](docs/screens/mobile.png), [mission](docs/screens/education.png), [passport](docs/screens/passport.png), [arena](docs/screens/arena.png) and [receipt](docs/screens/receipts.png) views. Attack Arena displays immediate before/after trust scores with signed delta badges and TrustGuard recovery outcomes. See [the operator guide](docs/LIVE.md#phase-3-operator-api) for lifecycle limits, Linux Docker packaging and the verified Linux container smoke test.
 

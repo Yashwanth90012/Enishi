@@ -61,7 +61,7 @@ Stop the server with Ctrl+C. Stop-EnishiWorkers only terminates children tracked
 
 ## Launching one worker manually
 
-The worker subcommand accepts a role, public session ID, port and optional processing delay (0–3500 ms). It reads a single-use ticket from the first line of stdin. Do not pass secrets in command arguments. Use a fresh session for the example.
+The worker subcommand accepts a role, public session ID, port (or `--url https://HOST` for an authorized external HTTPS sandbox) and optional processing delay (0–3500 ms). It reads a single-use ticket from the first line of stdin. Do not pass secrets in command arguments. Use a fresh session for the example.
 
 ```powershell
 $base = 'http://127.0.0.1:8000/live'
@@ -71,6 +71,14 @@ $control = "$base/$($s.session)/control"
 $inv = Invoke-RestMethod -Method Post -Uri $control -Headers $headers -ContentType application/json -Body '{"op":"invite","role":"coach"}'
 $inv.ticket | .\target\debug\enishi.exe worker --port 8000 --session $s.session --role coach --delay-ms 200
 ```
+
+To join a **hosted HTTPS sandbox** from an external machine using a single-use invite created in the Network rail's *Join external worker (HTTPS CLI)* panel:
+
+```sh
+echo "<SINGLE_USE_TICKET>" | enishi worker --url https://enishi-observatory.onrender.com --session <SESSION_ID> --role <ROLE>
+```
+
+Each newly enrolled worker starts with empty `verified_capabilities`, receives bounded fictional challenges from the server, signs its responses with Ed25519 + ML-DSA-65, and only participates in discovery once the server independently verifies the challenge. Registration and attestation do not increase reputation score.
 
 On Linux, with Bash, curl and jq, use one shell to manage workers in the background. The admin header is piped to curl. Keep shell tracing off.
 

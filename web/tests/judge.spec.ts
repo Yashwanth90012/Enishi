@@ -2,14 +2,7 @@ import { test, expect, Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
-const names = [
-  "Learning Coach",
-  "Assessment Analyst",
-  "Curriculum Specialist",
-  "Finance Agent",
-  "Procurement Agent",
-  "Receiving Agent",
-];
+
 const shot = async (p: Page, name: string) => {
   await p.evaluate(() => document.fonts.ready);
   await p.screenshot({
@@ -25,7 +18,12 @@ async function open(p: Page) {
     (r) => r.url().endsWith("/live") && r.request().method() === "POST",
   );
   await p.goto("/");
-  await expect(p.getByText("Agent controls")).toBeVisible();
+  await expect(p.getByText("Enrolled agents")).toBeVisible();
+  await expect(p.locator(".legend").getByText("6 online")).toBeVisible({
+    timeout: 30000,
+  });
+  await expect(p.getByText("6 registered")).toBeVisible({ timeout: 30000 });
+  await expect(p.getByRole("switch")).toHaveCount(0);
   return (await created).json();
 }
 async function completed(p: Page) {
@@ -33,11 +31,7 @@ async function completed(p: Page) {
   await expect(p.getByRole("button", { name: "STOP" })).toHaveCount(0);
   await expect(p.locator(".result h3")).toContainText("completed");
 }
-async function switchRole(p: Page, name: string, on: boolean) {
-  const sw = p.getByRole("switch", { name, exact: true });
-  await sw.click();
-  await expect(sw).toHaveAttribute("aria-checked", String(on));
-}
+
 test("judge journey", async ({ page: p }) => {
   const errors: string[] = [];
   p.on("pageerror", (e) => errors.push(e.message));
@@ -47,15 +41,11 @@ test("judge journey", async ({ page: p }) => {
     p.getByRole("button", { name: "Reduced motion" }),
   ).toHaveAttribute("aria-pressed", "true");
   await click(p, "Reduced motion");
-  for (const name of names) {
-    await switchRole(p, name, true);
-    await switchRole(p, name, false);
-    await switchRole(p, name, true);
-  }
   await click(p, "Expand graph");
   await p.keyboard.press("Escape");
   await click(p, "Inspect Learning Coach");
   await expect(p.getByRole("dialog")).toContainText("test-coach");
+  await expect(p.getByRole("dialog")).toContainText("education · Verified");
   await expect(
     p.getByRole("dialog").getByText("Verified", { exact: true }),
   ).toHaveCount(2);
@@ -64,6 +54,7 @@ test("judge journey", async ({ page: p }) => {
   await click(p, "Start mission");
   await completed(p);
   await expect(p.locator(".result")).toContainText("ORBIT-F1");
+  await expect(p.locator(".discovery")).toContainText("Autonomous discovery");
   await shot(p, "education");
   await click(p, "finance");
   await click(p, "Start mission");
@@ -90,6 +81,7 @@ test("judge journey", async ({ page: p }) => {
   await expect(
     p.locator(".timeline summary").filter({ hasText: "TrustGuard excluded" }),
   ).toBeAttached();
+  await expect(p.locator(".findings")).toContainText("-16.67");
   await p.locator(".attack").filter({ hasText: "Classical key test" }).click();
   await expect(p.locator(".response")).toContainText(
     "Ed25519 passed · ML-DSA-65 failed · Rejected",
@@ -124,18 +116,11 @@ test("judge journey", async ({ page: p }) => {
   await p.locator(".record").last().click();
   await expect(p.locator(".document .result")).toContainText("ORBIT-F1");
   await click(p, "Network");
-  for (const name of [
-    "Impostor",
-    "Reviewer A",
-    "Reviewer B",
-    "Rogue Specialist",
-  ]) {
-    await switchRole(p, name, false);
-    await switchRole(p, name, true);
-  }
   p.once("dialog", (d) => d.accept());
   await click(p, "New sandbox");
-  await expect(p.getByText("0 enrolled")).toBeVisible();
+  await expect(p.locator(".legend").getByText("6 online")).toBeVisible({
+    timeout: 30000,
+  });
   await p.goto("about:blank");
   expect(errors).toEqual([]);
 });
@@ -194,7 +179,6 @@ test("mobile, isolation, cleanup and safe halt", async ({
     ).status(),
   ).toBe(403);
   await op(b.session, b.admin, { op: "close" });
-  await switchRole(p, "Learning Coach", true);
   await click(p, "Live Mission");
   await click(p, "Start mission");
   await completed(p);

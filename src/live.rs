@@ -52,9 +52,76 @@ pub fn profile(role: &str, key: String) -> Result<Profile> {
         fingerprint: hash(&key),
         public_key: key,
         capabilities: skills.iter().map(|s| s.to_string()).collect(),
+        verified_capabilities: vec![],
         permissions,
         available: false,
     })
+}
+
+/// Deterministic bounded fictional challenge for a claimed capability.
+pub fn challenge_input(capability: &str, challenge_id: &str) -> Value {
+    match capability {
+        "assessment" => {
+            json!({"challenge_id": challenge_id, "q": "25% of 80", "answer": "20", "expected": "20"})
+        }
+        "curriculum" => json!({"challenge_id": challenge_id, "misconception": "adds denominators"}),
+        "po" => json!({"challenge_id": challenge_id, "units": 4, "price_cents": 250}),
+        "receipt" => json!({"challenge_id": challenge_id, "delivered": 7}),
+        "education" => {
+            json!({"challenge_id": challenge_id, "domain": "education", "min_score": 40})
+        }
+        "finance" => json!({"challenge_id": challenge_id, "domain": "finance", "min_score": 40}),
+        "review" => json!({"challenge_id": challenge_id, "rule": "receipt required"}),
+        _ => json!({"challenge_id": challenge_id}),
+    }
+}
+
+/// Worker-side solver for bounded capability attestation challenges.
+pub fn solve_challenge(capability: &str, input: &Value) -> Result<Value> {
+    let cid = input["challenge_id"]
+        .as_str()
+        .ok_or(Invalid("missing challenge_id"))?;
+    let proof = match capability {
+        "assessment" => {
+            let correct = input["answer"] == input["expected"];
+            json!({"challenge_id": cid, "capability": capability, "correct": correct})
+        }
+        "curriculum" => {
+            json!({"challenge_id": cid, "capability": capability, "resource": "ORBIT-F1"})
+        }
+        "po" => {
+            let u = input["units"].as_u64().ok_or(Invalid("invalid units"))?;
+            let p = input["price_cents"]
+                .as_u64()
+                .ok_or(Invalid("invalid price"))?;
+            json!({"challenge_id": cid, "capability": capability, "total_cents": u * p})
+        }
+        "receipt" => {
+            let d = input["delivered"]
+                .as_u64()
+                .ok_or(Invalid("invalid delivered"))?;
+            json!({"challenge_id": cid, "capability": capability, "units": d})
+        }
+        "education" | "finance" => {
+            let min = input["min_score"]
+                .as_u64()
+                .ok_or(Invalid("invalid min_score"))?;
+            json!({"challenge_id": cid, "capability": capability, "min_score": min, "ok": true})
+        }
+        "review" => {
+            json!({"challenge_id": cid, "capability": capability, "scoring_authority": false})
+        }
+        _ => return Err(Invalid("unsupported capability challenge")),
+    };
+    Ok(proof)
+}
+
+/// Server-side independent verifier for capability attestation responses.
+pub fn verify_challenge(capability: &str, input: &Value, response: &Value) -> bool {
+    match solve_challenge(capability, input) {
+        Ok(expected) => response == &expected,
+        Err(_) => false,
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -89,6 +156,8 @@ enum Control {
         workflow: Workflow,
         #[serde(default)]
         probe: Option<String>,
+        #[serde(default)]
+        use_ai: bool,
     },
     Stop {
         run: String,
@@ -109,6 +178,7 @@ struct Member {
     enabled: bool,
     disabled_at: Option<Instant>,
     managed: bool,
+    pending_challenges: BTreeMap<String, Value>,
 }
 struct Active {
     id: String,
@@ -145,6 +215,7 @@ struct Session {
     closed: bool,
     heartbeat: BTreeMap<String, u64>,
     launches: u32,
+    ai_calls_used: u32,
 }
 impl Session {
     fn event(&mut self, kind: &str, data: Value) {
@@ -222,7 +293,14 @@ impl Session {
                 json!({"id":a.id,"workflow":a.workflow,"state":"running","awaiting":a.jobs.keys().collect::<Vec<_>>()})
             }
         };
-        let mut result = json!({"mode":"live-http","reasoning":"offline","agents":self.snapshot()?,"current":current,"cursor":self.log.len()});
+        let mut result = json!({
+            "mode": "live-http",
+            "reasoning": "offline",
+            "reasoning_status": crate::reasoning::ProviderConfig::status(self.ai_calls_used),
+            "agents": self.snapshot()?,
+            "current": current,
+            "cursor": self.log.len()
+        });
         if self.browser {
             let mut states = json!({});
             for id in ROLES {
@@ -263,6 +341,7 @@ impl Session {
                     roles[role] = json!({"name":p.name,"capabilities":p.capabilities});
                 }
                 Ok(json!({"roles":roles,"policy":crate::passport::POLICY,
+                 "reasoning_status": crate::reasoning::ProviderConfig::status(self.ai_calls_used),
                  "education":serde_json::from_str::<Value>(include_str!("../fixtures/education.json"))?,
                  "finance":serde_json::from_str::<Value>(include_str!("../fixtures/orders.json"))?}))
             }
@@ -355,7 +434,21 @@ impl Session {
                 }
                 self.status()
             }
-            Control::Start { workflow, probe } => self.start(workflow, probe),
+            Control::Start {
+                workflow,
+                probe,
+                use_ai,
+            } => {
+                if use_ai {
+                    let cfg = crate::reasoning::ProviderConfig::from_env()
+                        .ok_or(Invalid("AI provider not configured"))?;
+                    if !cfg.hosted_enabled || self.ai_calls_used >= cfg.budget_per_session {
+                        return Err(Invalid("Hosted AI disabled or session budget exhausted"));
+                    }
+                    self.ai_calls_used += 1;
+                }
+                self.start(workflow, probe)
+            }
             Control::Stop { run } => {
                 if self.active.as_ref().is_none_or(|a| a.id != run) {
                     return Err(Invalid("inactive run"));
@@ -400,9 +493,23 @@ impl Session {
         m.authenticate(key, &self.sid)?;
         self.tickets.remove(token);
         let token = id();
+        let mut pending_challenges = BTreeMap::new();
+        let mut challenges = vec![];
+        for cap in &p.capabilities {
+            let cid = id();
+            let input = challenge_input(cap, &cid);
+            pending_challenges.insert(cap.clone(), input.clone());
+            challenges.push(Job {
+                run: self.sid.clone(),
+                action: "attest".into(),
+                task: cap.clone(),
+                recipient: "network".into(),
+                input,
+            });
+        }
         self.event(
             "registration",
-            json!({"profile":p,"message":m,"ed25519":true,"ml_dsa_65":true}),
+            json!({"profile":p,"message":m,"ed25519":true,"ml_dsa_65":true,"challenges_issued":challenges.len()}),
         );
         let managed = self.children.contains_key(&role);
         self.members.insert(
@@ -414,9 +521,10 @@ impl Session {
                 disabled_at: None,
                 managed,
                 last: Instant::now(),
+                pending_challenges,
             },
         );
-        Ok(json!({"token":token}))
+        Ok(json!({"token":token,"challenges":challenges}))
     }
     fn start(&mut self, w: Workflow, probe: Option<String>) -> Result<Value> {
         w.validate()?;
@@ -557,6 +665,44 @@ impl Session {
             .ok_or(Invalid("worker authorization required"))?;
         let h = &m.header;
         let member = &self.members[&actor];
+        if h.action == "attest" {
+            if actor != h.sender || h.recipient != "network" || h.run != self.sid {
+                return Err(Invalid("invalid attestation scope"));
+            }
+            m.authenticate(&member.p.public_key, &self.sid)?;
+            self.db.consume(&actor, &h.nonce)?;
+            let cap = m.payload["capability"]
+                .as_str()
+                .ok_or(Invalid("missing capability"))?
+                .to_string();
+            let challenge = self
+                .members
+                .get_mut(&actor)
+                .unwrap()
+                .pending_challenges
+                .remove(&cap)
+                .ok_or(Invalid("no pending challenge"))?;
+            let passed = verify_challenge(&cap, &challenge, &m.payload);
+            let verified_list = {
+                let mref = self.members.get_mut(&actor).unwrap();
+                if passed && !mref.p.verified_capabilities.contains(&cap) {
+                    mref.p.verified_capabilities.push(cap.clone());
+                }
+                mref.p.verified_capabilities.clone()
+            };
+            let reason = if passed {
+                "independent challenge passed"
+            } else {
+                "challenge answer rejected"
+            };
+            self.event(
+                "attestation",
+                json!({"role":actor,"capability":cap,"passed":passed,"reason":reason,"verified_capabilities":verified_list}),
+            );
+            return Ok(
+                json!({"attested":passed,"capability":cap,"verified_capabilities":verified_list}),
+            );
+        }
         if matches!(h.action.as_str(), "heartbeat" | "disconnect") {
             if actor != h.sender || h.recipient != "network" || !m.payload.is_null() {
                 return Err(Invalid("invalid heartbeat"));
@@ -761,6 +907,7 @@ async fn create(State(h): State<Hub>, Json(options): Json<Empty>) -> Reply {
         rate: Rate::default(),
         heartbeat: BTreeMap::new(),
         launches: 0,
+        ai_calls_used: 0,
     };
     sessions.insert(sid.clone(), Arc::new(Mutex::new(session)));
     Ok(Json(
