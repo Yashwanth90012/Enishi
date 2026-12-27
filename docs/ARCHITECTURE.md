@@ -1,0 +1,43 @@
+# ENISHI Phase 1 architecture
+
+## Execution
+
+The CLI and Axum server both use the same coordinator. A run owns a registry, a SQLite in-memory ledger, active tool assignments, verified evidence, an ordered log and a cancellation token. Actors communicate through the in-process signed message dispatcher. No public endpoint accepts arbitrary tool calls.
+
+1. Enrollment creates independent Ed25519 keys and test owners. Registry lookup uses enrollment ID. Display names may collide. Fingerprints are SHA-256 of the JSON-encoded lowercase hex public key.
+2. Finance takes a constrained plan. The offline planner checks PO first. A DeepSeek plan can reverse that order. The coordinator always requires both checks.
+3. Discovery filters by exclusion list, capability, exact tool grant, availability and minimum score of 40. Highest score wins, then lowest enrollment ID. Bad-work enrolls an additional worker that wins the initial tie. Discovery has no malicious-worker exception.
+4. Finance signs a task request. The recipient gets a run-scoped assignment only after validation. The worker returns signed evidence. Finance reconciles only verified values and submits its signed result to its own inbox for independent checking.
+5. The verifier reads the compiled synthetic fixtures separately. A missing receipt is a verified report of absence and yields no amount. A false report is a failed assignment. TrustGuard excludes the failed worker and allows one replacement per evidence task.
+6. Terminal states freeze further admission. A correctly flagged invoice counts as successful work. Nothing can authorize a payment.
+
+## Authentication and accounting
+
+Headers contain sender, recipient, run, action, nonce, Unix expiration and SHA-256 payload hash. The signature covers Serde JSON bytes of the header. Values use the locked serde_json implementation with sorted object keys. This is a version-specific encoding. Changes to serialization require a protocol migration.
+
+Online checks verify the pinned enrollment key, payload, run, expiry, permissions, recipient and task. Nonces are unique by sender in the run's database. The demo has one invoice per run and one assignment per agent and task. A new signed nonce cannot earn a second credit. No star review creates a verified assignment.
+
+SQLite inserts one immutable outcome per (agent, task). A transaction calculates the previous score, inserts under the unique constraint and calculates the new score. The score is derived from outcomes, so there is no separate mutable score counter.
+
+```text
+score = 100 × (2 + successes) / (4 + successes + 2 × failures)
+```
+
+The initial value is 50. One success gives 60. One failure gives 33⅓. Each change has a verification event. Failed authentication never scores the claimed sender.
+
+The run mutex serializes the status check, authentication, database write and event append. STOP takes that same mutex, revokes further admission and signals waiting tasks. Completed writes before STOP remain visible. No mutex is held during a network await or simulated work delay.
+
+## Trust Receipt
+
+Each event links to the prior SHA-256 digest, beginning with the literal genesis. The digest covers the serialized array of index, previous digest, kind and detail. The authority signs the serialized array of enishi/v1, summary and events. The signed summary includes source hashes, results, attempts and reputation history.
+
+The offline verifier checks the externally pinned authority signature, source hashes, event chain and terminal result. It also checks historical message signatures, distinguishes the intentional forged attempt, replays nonce checks and recomputes scored transitions from fixture evidence. It does not reject a historical signature solely because its original deadline has since passed.
+
+The authority, enrollment registry, local verifier, trusted clock and compiled fixtures are trusted components. The authority attests to enrollment, online authorization and timing. The log is **tamper-evident, not inherently tamper-proof**. Replacing both a receipt and its local pin can defeat local verification. Preserve the original public key in a separate trusted location. A signature cannot prove that a compromised authority recorded every event.
+
+## Operational limits
+
+- Keys are generated in memory. CLI signing keys last one run. The API signing key lasts one server process. The registry holds the demo agents' signing keys in the same process. This gives separate identities without OS-level isolation.
+- The HTTP service retains at most 128 runs and has no user authentication. Use a trusted local machine. A restart discards all run state.
+- Fixture arithmetic assumes the small positive quantities and prices in fixtures/orders.json. Untrusted invoice ingestion, multiple currencies, partial settlements and live ERP access are outside this demo.
+- A durable multi-owner deployment would need independent key custody, authenticated enrollment, protected audit storage, operator access controls and a migration plan for reputation history.

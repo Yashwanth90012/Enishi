@@ -1,0 +1,132 @@
+use clap::{Parser, Subcommand};
+use ed25519_dalek::SigningKey;
+use enishi::{
+    Invalid, Result, api,
+    coordinator::Run,
+    identity::random,
+    reasoning::{DeepSeek, Offline},
+    receipts::Receipt,
+    scenarios::{Case, Options, Scenario},
+};
+use std::{fs, io::Write, path::PathBuf, time::Duration};
+
+#[derive(Parser)]
+#[command(about = "ENISHI (縁) — Find the right agent. Prove the work. Earn trust.")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+    #[arg(long, global = true, value_enum, default_value = "mismatch")]
+    case: Case,
+    /// Explicitly allow one potentially billable DeepSeek planning call per scenario.
+    #[arg(long, global = true)]
+    approve_deepseek: bool,
+}
+#[derive(Subcommand)]
+enum Command {
+    Baseline,
+    Impersonation,
+    FakeReviews,
+    BadWork {
+        #[arg(long)]
+        no_backup: bool,
+    },
+    All,
+    Serve {
+        #[arg(long, default_value_t = 8000)]
+        port: u16,
+    },
+    Verify {
+        file: PathBuf,
+        #[arg(long)]
+        key: Option<String>,
+    },
+}
+fn verify(file: PathBuf, key: Option<String>) -> Result<()> {
+    let r: Receipt = serde_json::from_slice(&fs::read(file)?)?;
+    let id = r.summary["id"].as_str().ok_or(Invalid("invalid run ID"))?;
+    if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(Invalid("invalid run ID"));
+    }
+    let pin = match key {
+        Some(k) => k,
+        None => fs::read_to_string(format!(".enishi/{id}.pub"))?,
+    };
+    r.verify(pin.trim())?;
+    println!(
+        "Verified {id}, {} events, {}",
+        r.events.len(),
+        r.summary["result"]
+    );
+    Ok(())
+}
+async fn demo(opt: Options, live: bool) -> Result<()> {
+    let run = Run::new(opt)?;
+    if live {
+        run.execute(&DeepSeek, Duration::ZERO).await
+    } else {
+        run.execute(&Offline, Duration::ZERO).await
+    }
+    let key = SigningKey::from_bytes(&random());
+    let receipt = run.export(&key)?;
+    let pin = hex::encode(key.verifying_key().as_bytes());
+    receipt.verify(&pin)?;
+    let s = &receipt.summary;
+    println!("\n{:?} / {:?} / {}", opt.scenario, opt.case, s["mode"]);
+    for e in &receipt.events {
+        let d = &e.detail;
+        match e.kind.as_str() {
+            "discovery" => println!("Discover {} -> {}", d["task"], d["selected"]),
+            "network" if !d["attempt"].is_null() => println!(
+                "Attempt {} -> {} | target {} {} -> {}",
+                d["attempt"], d["response"], d["target"], d["before"]["score"], d["after"]["score"]
+            ),
+            "verification" => println!(
+                "Verify {} {} accepted={} score {} -> {}",
+                d["agent"], d["task"], d["accepted"], d["before"]["score"], d["after"]["score"]
+            ),
+            "plan" => println!("{}", d["explanation"]),
+            _ => {}
+        }
+    }
+    let id = run.id();
+    fs::create_dir_all(".enishi")?;
+    fs::create_dir_all("receipts")?;
+    fs::File::create_new(format!(".enishi/{id}.pub"))?.write_all(pin.as_bytes())?;
+    let path = format!("receipts/{id}.json");
+    fs::File::create_new(&path)?.write_all(&serde_json::to_vec_pretty(&receipt)?)?;
+    println!(
+        "{} {}\nReceipt {path}\nPublic key {pin}",
+        s["state"], s["result"]
+    );
+    if s["state"] != "completed" {
+        return Err(Invalid("run did not complete"));
+    }
+    Ok(())
+}
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt().with_target(false).init();
+    let cli = Cli::parse();
+    let no_backup = matches!(cli.command, Command::BadWork { no_backup: true });
+    let scenarios = match cli.command {
+        Command::Serve { port } => return api::serve(port).await,
+        Command::Verify { file, key } => return verify(file, key),
+        Command::Baseline => vec![Scenario::Baseline],
+        Command::Impersonation => vec![Scenario::Impersonation],
+        Command::FakeReviews => vec![Scenario::FakeReviews],
+        Command::BadWork { .. } => vec![Scenario::BadWork],
+        Command::All => Scenario::ALL.to_vec(),
+    };
+    for scenario in scenarios {
+        demo(
+            Options {
+                scenario,
+                case: cli.case,
+                no_backup,
+            },
+            cli.approve_deepseek,
+        )
+        .await?
+    }
+    Ok(())
+}

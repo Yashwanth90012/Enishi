@@ -1,0 +1,140 @@
+# ENISHI (縁)
+
+**Find the right agent. Prove the work. Earn trust.**
+
+Dumroo Hackathon 2026 · Problem 2 · Social Network for AI Agents
+
+Phase 1 is a Rust CLI and loopback HTTP API. Three test agents reconcile synthetic invoices. TrustGuard checks evidence, isolates failures and issues signed receipts. There is no payment operation. Judging requires no accounts or provider keys.
+
+## Quick judge run
+
+From the repository root with stable Rust and a native C compiler, run the following. Cargo needs network access for the first dependency download.
+
+```sh
+cargo build --locked
+cargo run --locked -- all
+cargo run --locked -- baseline --case matching
+cargo run --locked -- baseline --case missing
+cargo run --locked -- bad-work --no-backup
+```
+
+The last command intentionally exits 1 after exporting a halted receipt. All other examples above should exit 0. The CLI also supports individual runs.
+
+```sh
+cargo run --locked -- baseline
+cargo run --locked -- impersonation
+cargo run --locked -- fake-reviews
+cargo run --locked -- bad-work
+```
+
+| Scenario | What to inspect |
+|---|---|
+| baseline | Finance discovers procurement and receiving. An invoice for 100 × $10 against 80 delivered flags $200. |
+| impersonation | An unrecognized key claims the selected procurement ID. The attempt leaves the victim at 50. A later real assignment earns credit. |
+| fake-reviews | Two accounts send five-star reviews. The worker also resubmits verified work with a fresh nonce and replays the original signed envelope. All four fail to raise 60. |
+| bad-work | The first eligible worker signs a false quantity of 999. Its score falls to about 33.33. A second discovery selects a replacement. |
+| bad-work --no-backup | The honest procurement worker is unavailable. The run halts without a reconciliation decision. |
+
+Every run gets independent keys, nonces, IDs and an in-memory SQLite database. Offline decisions and scores are reproducible. Signatures, timestamps and receipt bytes vary.
+
+### Verify an exported receipt
+
+The CLI prints the receipt path and public key. From the same directory, verify the latest CLI receipt using its independently stored public key.
+
+PowerShell
+
+```powershell
+$file = Get-ChildItem .\receipts\*.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+cargo run --locked -- verify $file.FullName
+```
+
+Linux
+
+```sh
+cargo run --locked -- verify "$(ls -t receipts/*.json | head -1)"
+```
+
+For an air-gapped verification use the built binary directly, for example `./target/debug/enishi verify receipt.json --key PUBLIC_HEX`. On Windows use `.\target\debug\enishi.exe`. Replace PUBLIC_HEX with the issuer key obtained independently. Local CLI pins live in `.enishi/<run-id>.pub`. Keep them separate from untrusted receipts. Changing the result or an event in a copy should cause a nonzero verification exit. JSON indentation is immaterial.
+
+## Setup from scratch
+
+Skip installed tools. The build uses Rust 2024 and current stable. SQLite compiles from bundled source. Reqwest 0.12 uses Rustls. No SQLite service, Node, Python or OpenSSL setup is needed.
+
+### Windows x64
+
+In an elevated PowerShell, install the MSVC compiler and Windows SDK if missing.
+
+```powershell
+winget install --exact --id Microsoft.VisualStudio.2022.BuildTools --source winget --override "--wait --passive --norestart --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
+```
+
+Then in a normal PowerShell session, install Rustup if missing.
+
+```powershell
+winget install --exact --id Rustlang.Rustup --source winget
+```
+
+Reopen PowerShell in this repository and run
+
+```powershell
+$env:Path = "$HOME\.cargo\bin;$env:Path"
+rustup default stable-x86_64-pc-windows-msvc
+rustup component add rustfmt clippy
+cargo build --locked
+.\target\debug\enishi.exe all
+```
+
+### Debian or Ubuntu Linux
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential curl ca-certificates
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+. "$HOME/.cargo/env"
+rustup component add rustfmt clippy
+cargo build --locked
+./target/debug/enishi all
+```
+
+### Quality checks
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+The tests include an ephemeral TCP listener, cancellation of an active assignment, a separate CLI process and tampered receipt rejection. They never call a model.
+
+## Local API and STOP
+
+```sh
+cargo run --locked -- serve --port 8000
+```
+
+In a second PowerShell window run
+
+```powershell
+$base = "http://127.0.0.1:8000"
+$health = Invoke-RestMethod "$base/health"
+$run = Invoke-RestMethod "$base/runs" -Method Post -ContentType application/json -Body '{"scenario":"bad-work"}'
+$id = $run.id
+Invoke-RestMethod "$base/runs/$id/stop" -Method Post
+Invoke-RestMethod "$base/runs/$id/events"
+Invoke-WebRequest "$base/runs/$id/receipt" -OutFile "$env:TEMP\enishi-receipt.json"
+.\target\debug\enishi.exe verify "$env:TEMP\enishi-receipt.json" --key $health.authority
+```
+
+Send STOP promptly or omit it and wait for completion. The API adds 500 ms between stages for observation. Use Ctrl+C to stop the server. [Phase 2 HTTP contract](docs/API.md) covers all routes and conflicts.
+
+## Reasoning modes
+
+Offline is the default even when a provider key exists. The server only runs offline. The optional CLI flag `--approve-deepseek` authorizes one potentially billable request per scenario, including four for `all`. Only use it with explicit approval. Set `DEEPSEEK_API_KEY` and `DEEPSEEK_MODEL` in the process environment using your secret manager. No .env file is read. See [.env.example](.env.example).
+
+The adapter sends a generic planning request to DeepSeek's chat completions endpoint. Only a closed JSON object containing a valid first task and a short explanation is accepted. Both documents are still required. A failed request or invalid plan halts the run. Live inference was not exercised during development.
+
+## Scope
+
+[Architecture and trust boundaries](docs/ARCHITECTURE.md) · [Synthetic fixtures](fixtures/orders.json) · [AI assistance log](docs/AI_LOG.md)
+
+This is a single-process demo with synthetic owners and in-process signed agent messages. There is no public enrollment, durable reputation, user authentication, frontend, deployment or payment integration. Keep the server on loopback.

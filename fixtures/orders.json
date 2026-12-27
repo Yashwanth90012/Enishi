@@ -1,0 +1,5 @@
+{
+ "matching":{"invoice":{"order":"P-01","units":100,"price_cents":1000},"po":{"order":"P-01","units":100,"price_cents":1000},"receipt":{"order":"P-01","units":100}},
+ "mismatch":{"invoice":{"order":"P-02","units":100,"price_cents":1000},"po":{"order":"P-02","units":100,"price_cents":1000},"receipt":{"order":"P-02","units":80}},
+ "missing":{"invoice":{"order":"P-03","units":100,"price_cents":1000},"po":{"order":"P-03","units":100,"price_cents":1000},"receipt":null}
+}

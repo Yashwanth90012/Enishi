@@ -1,0 +1,9 @@
+/target/
+/.enishi/
+/receipts/
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.key
+*.seed
