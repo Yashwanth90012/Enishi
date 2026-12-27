@@ -227,6 +227,13 @@ enum Control {
         #[serde(default)]
         demo_token: Option<String>,
     },
+    Compose {
+        prompt: String,
+        #[serde(default)]
+        use_ai: bool,
+        #[serde(default)]
+        demo_token: Option<String>,
+    },
     Stop {
         run: String,
     },
@@ -594,6 +601,56 @@ impl Session {
                     self.connect(&role, false, "operator revoked access")
                 }
                 self.status()
+            }
+            Control::Compose {
+                prompt,
+                use_ai,
+                demo_token,
+            } => {
+                if use_ai {
+                    let cfg = self
+                        .ai_cfg
+                        .as_deref()
+                        .ok_or(Invalid("AI provider not configured"))?;
+                    if !cfg.hosted_enabled {
+                        return Err(Invalid("Hosted AI mode is disabled on this server"));
+                    }
+                    if !cfg.verify_demo_token(demo_token.as_deref()) {
+                        return Err(Invalid(
+                            "Valid demo authorization token required for LIVE AI",
+                        ));
+                    }
+                    if self.ai_calls_used + 4 > cfg.budget_per_session {
+                        return Err(Invalid("Session AI call budget exhausted"));
+                    }
+                    if self.ai_global_used.load(Ordering::Relaxed) + 4 > cfg.global_budget {
+                        return Err(Invalid("Global AI demo quota exhausted"));
+                    }
+                    return Err(Invalid("async compose handled in route"));
+                }
+                let cls = crate::reasoning::classify_offline(&prompt)?;
+                if !cls.supported {
+                    self.event(
+                        "command_rejected",
+                        json!({"prompt": prompt.trim(), "mode": "offline", "reason": cls.reject_reason}),
+                    );
+                    return Ok(
+                        json!({"supported": false, "reasoning": "offline", "classification": cls}),
+                    );
+                }
+                let domain = if cls.domain == "finance" {
+                    crate::workflow::Domain::Finance
+                } else {
+                    crate::workflow::Domain::Education
+                };
+                let workflow = Workflow {
+                    domain,
+                    case: cls.case.clone(),
+                };
+                let mut started = self.start(workflow, None, false)?;
+                started["supported"] = json!(true);
+                started["classification"] = json!(cls);
+                Ok(started)
             }
             Control::Start {
                 workflow,
@@ -1402,6 +1459,8 @@ async fn route(
         .and_then(|s| s.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .ok_or(deny("unauthorized"))?;
+    let compose_ai =
+        op == "control" && data["op"] == "compose" && data["use_ai"].as_bool() == Some(true);
     let session = h
         .sessions
         .lock()
@@ -1409,6 +1468,152 @@ async fn route(
         .get(&sid)
         .cloned()
         .ok_or(deny("unauthorized"))?;
+    if compose_ai {
+        let (prompt, cfg) = {
+            let mut s = session.lock().unwrap();
+            if s.expired() {
+                return Err(deny("session expired"));
+            }
+            if token != s.admin {
+                return Err(deny("unauthorized"));
+            }
+            if !s.rate.allow(80, 1) {
+                return Err(limited());
+            }
+            s.last_control = Instant::now();
+            s.budget -= 1;
+            s.tick().map_err(|_| deny("storage failure"))?;
+            let prompt = data["prompt"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| t.len() >= 3 && t.len() <= 400 && !t.chars().any(char::is_control))
+                .ok_or_else(|| deny("Enter a task between 3 and 400 characters."))?
+                .to_string();
+            let demo_token = data["demo_token"].as_str().map(String::from);
+            let cfg = h
+                .ai_cfg
+                .clone()
+                .ok_or_else(|| deny("AI provider not configured"))?;
+            if !cfg.hosted_enabled {
+                return Err(deny("Hosted AI mode is disabled on this server"));
+            }
+            if !cfg.verify_demo_token(demo_token.as_deref()) {
+                return Err(deny("Valid demo authorization token required for LIVE AI"));
+            }
+            if s.active.is_some() || s.archive.len() >= 24 {
+                return Err(deny("busy or run limit reached"));
+            }
+            if s.ai_calls_used + 4 > cfg.budget_per_session {
+                return Err(deny("Session AI call budget exhausted"));
+            }
+            if s.ai_global_used.load(Ordering::Relaxed) + 4 > cfg.global_budget {
+                return Err(deny("Global AI demo quota exhausted"));
+            }
+            (prompt, cfg)
+        };
+        let _permit = h
+            .ai_sem
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| deny("AI concurrency unavailable"))?;
+        h.ai_global_used.fetch_add(1, Ordering::Relaxed);
+        let res = cfg.classify_and_plan(&prompt).await;
+        let mut s = session.lock().unwrap();
+        s.ai_calls_used += 1;
+        let out = match res {
+            Ok(o) => o,
+            Err(Invalid(msg)) => {
+                s.event(
+                    "ai_error",
+                    json!({"actor":"coordinator","stage":"coordinator-classify-plan","provider":cfg.provider_name,"model":cfg.model,"reason":msg}),
+                );
+                return Err(deny(msg));
+            }
+            Err(_) => return Err(deny("AI classification failed")),
+        };
+        let cls = out.value;
+        if !cls.supported {
+            s.event("ai_call", json!(out.meta));
+            s.event(
+                "command_rejected",
+                json!({"prompt": prompt, "mode": "live-ai", "reason": cls.reject_reason}),
+            );
+            return Ok(Json(json!({
+                "supported": false,
+                "reasoning": "live-ai",
+                "classification": cls,
+            })));
+        }
+        let domain = if cls.domain == "finance" {
+            crate::workflow::Domain::Finance
+        } else {
+            crate::workflow::Domain::Education
+        };
+        let workflow = Workflow {
+            domain,
+            case: cls.case.clone(),
+        };
+        let leader = workflow.leader();
+        if !s.members.get(leader).is_some_and(|m| m.p.available) {
+            return Err(deny("required worker offline"));
+        }
+        let enforced_order = match domain {
+            crate::workflow::Domain::Finance => {
+                if cls.first_task == "receipt" {
+                    ["receipt", "po"]
+                } else {
+                    ["po", "receipt"]
+                }
+            }
+            crate::workflow::Domain::Education => ["assessment", "curriculum"],
+        };
+        let note = if domain == crate::workflow::Domain::Education && cls.first_task == "curriculum"
+        {
+            "Model requested curriculum first; server enforced assessment-first prerequisite."
+        } else {
+            ""
+        };
+        let mut meta_struct = out.meta;
+        meta_struct.actor = leader.into();
+        meta_struct.verified_summary = format!(
+            "Classified {} / {} · Plan order: {} (requested first: {}).{}",
+            cls.domain,
+            cls.case,
+            enforced_order.join(" → "),
+            cls.first_task,
+            if note.is_empty() {
+                String::new()
+            } else {
+                format!(" {note}")
+            }
+        );
+        let mut meta = json!(meta_struct);
+        meta["enforced_order"] = json!(enforced_order);
+        meta["requested_first_task"] = json!(cls.first_task);
+        let mut started = s.start(workflow, None, true).map_err(|e| match e {
+            Invalid(m) => deny(m),
+            _ => deny("internal error"),
+        })?;
+        s.event("ai_call", meta);
+        if let Some(a) = s.active.as_mut() {
+            a.task_order = enforced_order;
+            a.ai_plan = Some(json!({
+                "requested_first_task": cls.first_task,
+                "enforced_order": enforced_order,
+                "required_capabilities": cls.required_capabilities,
+                "rationale": cls.rationale,
+                "note": note,
+            }));
+            a.ai_pending = false;
+            a.ai_dispatched = false;
+            a.deadline = deadline();
+        }
+        let _ = s.advance();
+        started["supported"] = json!(true);
+        started["classification"] = json!(cls);
+        return Ok(Json(started));
+    }
     let mut s = session.lock().unwrap();
     if s.expired() {
         return Err(deny("session expired"));
@@ -1955,7 +2160,7 @@ fn fail_ai(
     );
 }
 async fn limit(req: axum::extract::Request, next: Next) -> Response {
-    let mut r = tokio::time::timeout(Duration::from_secs(5), next.run(req))
+    let mut r = tokio::time::timeout(Duration::from_secs(16), next.run(req))
         .await
         .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response());
     r.headers_mut()

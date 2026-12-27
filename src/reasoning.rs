@@ -387,6 +387,63 @@ impl ProviderConfig {
         Ok(ProviderCallOutput { value, meta })
     }
 
+    pub async fn classify_and_plan(
+        &self,
+        user_prompt: &str,
+    ) -> Result<ProviderCallOutput<TaskClassification>> {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "supported": {"type": "boolean"},
+                "domain": {"type": "string", "enum": ["education", "finance", "unsupported"]},
+                "case": {"type": "string", "enum": ["standard", "missing", "conflict", "matching", "mismatch", "none"]},
+                "first_task": {"type": "string", "enum": ["assessment", "curriculum", "po", "receipt", "none"]},
+                "required_capabilities": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["assessment", "curriculum", "po", "receipt"]}
+                },
+                "rationale": {"type": "string"},
+                "reject_reason": {"type": "string"}
+            },
+            "required": ["supported", "domain", "case", "first_task", "required_capabilities", "rationale", "reject_reason"],
+            "additionalProperties": false
+        });
+        let prompt = format!(
+            "Classify this user task for ENISHI's synthetic sandbox. Supported fixtures ONLY:\n\
+- education: learner K-17 math rubric (case: 'standard', 'missing', or 'conflict'); tasks: assessment, curriculum.\n\
+- finance: invoice reconciliation for P-01 ('matching'), P-02 ('mismatch'), or P-03 ('missing'); tasks: po, receipt.\n\
+Reject any real personal data, payments, money transfers, external tools, emails, unknown order IDs (e.g. P-99), or unrelated requests with supported=false and a clear reject_reason.\n\
+User request: {user_prompt}"
+        );
+        let (raw, mut meta) = self
+            .complete_structured(StructuredReq {
+                actor: "coordinator",
+                stage: "coordinator-classify-plan",
+                system: "You are an ENISHI coordinator routing tasks strictly to supported fictional sandbox fixtures. Never invent fixtures or tools. Return strict JSON only.",
+                user: &prompt,
+                schema_name: "task_classification",
+                schema,
+                max_tokens: 320,
+            })
+            .await?;
+        let value = TaskClassification::parse(&raw)?;
+        meta.verified = true;
+        meta.model_explanation = if value.supported {
+            value.rationale.clone()
+        } else {
+            value.reject_reason.clone()
+        };
+        meta.verified_summary = if value.supported {
+            format!(
+                "Classified supported task: {} / {} (first_task: {}).",
+                value.domain, value.case, value.first_task
+            )
+        } else {
+            format!("Rejected unsupported request: {}", value.reject_reason)
+        };
+        Ok(ProviderCallOutput { value, meta })
+    }
+
     pub async fn analyze_assessment(
         &self,
         actor: &str,
@@ -639,6 +696,183 @@ fn check_text(s: &str, max_len: usize, label: &'static str) -> Result<()> {
         return Err(Invalid(label));
     }
     Ok(())
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct TaskClassification {
+    pub supported: bool,
+    pub domain: String,
+    pub case: String,
+    pub first_task: String,
+    pub required_capabilities: Vec<String>,
+    pub rationale: String,
+    pub reject_reason: String,
+}
+
+impl TaskClassification {
+    pub fn parse(s: &str) -> Result<Self> {
+        let c: Self =
+            serde_json::from_str(s).map_err(|_| Invalid("invalid classification JSON"))?;
+        if c.supported {
+            let valid = match (c.domain.as_str(), c.case.as_str()) {
+                ("education", "standard" | "missing" | "conflict") => {
+                    matches!(c.first_task.as_str(), "assessment" | "curriculum")
+                        && c.required_capabilities
+                            .iter()
+                            .all(|x| matches!(x.as_str(), "assessment" | "curriculum"))
+                }
+                ("finance", "matching" | "missing" | "mismatch") => {
+                    matches!(c.first_task.as_str(), "po" | "receipt")
+                        && c.required_capabilities
+                            .iter()
+                            .all(|x| matches!(x.as_str(), "po" | "receipt"))
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(Invalid("AI proposed unsupported domain, case or task"));
+            }
+            check_text(&c.rationale, 260, "invalid classification rationale")?;
+        } else if c.reject_reason.trim().is_empty()
+            || c.reject_reason.len() > 260
+            || c.reject_reason.chars().any(char::is_control)
+        {
+            return Err(Invalid("invalid rejection reason"));
+        }
+        Ok(c)
+    }
+}
+
+/// Deterministic offline natural-language router (never disguised as AI).
+pub fn classify_offline(prompt: &str) -> Result<TaskClassification> {
+    let trimmed = prompt.trim();
+    if trimmed.len() < 3 || trimmed.len() > 400 || trimmed.chars().any(char::is_control) {
+        return Err(Invalid("Enter a task between 3 and 400 characters."));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let reject = |reason: &str| TaskClassification {
+        supported: false,
+        domain: "unsupported".into(),
+        case: "none".into(),
+        first_task: "none".into(),
+        required_capabilities: vec![],
+        rationale: String::new(),
+        reject_reason: reason.into(),
+    };
+    // Refuse payments, transfers, external tools, emails, or real personal data requests immediately.
+    for blocked in [
+        "send $",
+        "transfer",
+        "pay ",
+        "wire ",
+        "email ",
+        "book ",
+        "flight",
+        "password",
+        "credit card",
+        "ssn",
+    ] {
+        if lower.contains(blocked) {
+            return Ok(reject(
+                "Unsupported action: ENISHI only runs isolated fictional Education and Finance verification (no payments, transfers, emails, or real data).",
+            ));
+        }
+    }
+    // Check explicit order IDs first so unknown orders like P-99 are rejected honestly.
+    let bytes = lower.as_bytes();
+    for i in 0..bytes.len().saturating_sub(2) {
+        if bytes[i] == b'p' && bytes[i + 1] == b'-' && bytes[i + 2].is_ascii_digit() {
+            let end = bytes[i + 2..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            let oid = &lower[i..i + 2 + end];
+            return match oid {
+                "p-01" => Ok(TaskClassification {
+                    supported: true,
+                    domain: "finance".into(),
+                    case: "matching".into(),
+                    first_task: "po".into(),
+                    required_capabilities: vec!["po".into(), "receipt".into()],
+                    rationale: "Offline parser matched fictional order P-01 (matching fixture)."
+                        .into(),
+                    reject_reason: String::new(),
+                }),
+                "p-02" => Ok(TaskClassification {
+                    supported: true,
+                    domain: "finance".into(),
+                    case: "mismatch".into(),
+                    first_task: "po".into(),
+                    required_capabilities: vec!["po".into(), "receipt".into()],
+                    rationale: "Offline parser matched fictional order P-02 (mismatch fixture)."
+                        .into(),
+                    reject_reason: String::new(),
+                }),
+                "p-03" => Ok(TaskClassification {
+                    supported: true,
+                    domain: "finance".into(),
+                    case: "missing".into(),
+                    first_task: "po".into(),
+                    required_capabilities: vec!["po".into(), "receipt".into()],
+                    rationale:
+                        "Offline parser matched fictional order P-03 (missing receipt fixture)."
+                            .into(),
+                    reject_reason: String::new(),
+                }),
+                _ => Ok(reject(&format!(
+                    "Order '{}' is not in the synthetic sandbox fixtures (available: P-01 matching, P-02 mismatch, P-03 missing receipt).",
+                    oid.to_ascii_uppercase()
+                ))),
+            };
+        }
+    }
+    if lower.contains("k-17")
+        || lower.contains("learning plan")
+        || lower.contains("curriculum")
+        || lower.contains("education")
+        || lower.contains("fraction")
+        || lower.contains("learner")
+        || lower.contains("quiz")
+    {
+        let case = if lower.contains("conflict") {
+            "conflict"
+        } else if lower.contains("missing") {
+            "missing"
+        } else {
+            "standard"
+        };
+        return Ok(TaskClassification {
+            supported: true,
+            domain: "education".into(),
+            case: case.into(),
+            first_task: "assessment".into(),
+            required_capabilities: vec!["assessment".into(), "curriculum".into()],
+            rationale: format!("Offline parser matched fictional learner K-17 ({case} rubric)."),
+            reject_reason: String::new(),
+        });
+    }
+    if lower.contains("invoice") || lower.contains("reconcil") || lower.contains("purchase order") {
+        let case = if lower.contains("matching") {
+            "matching"
+        } else if lower.contains("missing") {
+            "missing"
+        } else {
+            "mismatch"
+        };
+        return Ok(TaskClassification {
+            supported: true,
+            domain: "finance".into(),
+            case: case.into(),
+            first_task: "po".into(),
+            required_capabilities: vec!["po".into(), "receipt".into()],
+            rationale: format!("Offline parser matched fictional finance reconciliation ({case})."),
+            reject_reason: String::new(),
+        });
+    }
+    Ok(reject(
+        "Unrecognized task. Try a fictional Education request (e.g., learner K-17 learning plan) or Finance reconciliation (invoice P-01, P-02, or P-03).",
+    ))
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

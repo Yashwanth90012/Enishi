@@ -32,6 +32,7 @@ import {
   Timeline,
   DiscoveryFeed,
   AiTrace,
+  Leaderboard,
   displayName,
   describe,
 } from "./graph";
@@ -325,7 +326,10 @@ function Result({ current }: { current: Data }) {
       </h3>
       {current.state === "running" ? (
         <p>
-          Awaiting {current.awaiting.map((s: string) => names[s]).join(", ")}
+          Awaiting{" "}
+          {current.awaiting
+            .map((s: string) => names[s] || s)
+            .join(", ")}
         </p>
       ) : r.reason ? (
         <p>{r.reason}</p>
@@ -371,6 +375,113 @@ function Result({ current }: { current: Data }) {
     </div>
   );
 }
+function CommandComposer({
+  l,
+  useAi,
+  demoToken,
+}: {
+  l: Live;
+  useAi: boolean;
+  demoToken: string;
+}) {
+  const [prompt, setPrompt] = useState("");
+  const [outcome, setOutcome] = useState<Data | null>(null);
+  const examples = [
+    "Create a personalized learning plan for fictional learner K-17",
+    "Reconcile invoice P-02.",
+    "Check invoice P-01 for matching delivery",
+    "Send $500 to Bob",
+  ];
+  const run = (text: string) =>
+    l.act("compose", async () => {
+      setOutcome(null);
+      const res = await l.cmd({
+        op: "compose",
+        prompt: text,
+        use_ai: useAi,
+        ...(demoToken ? { demo_token: demoToken } : {}),
+      });
+      setOutcome(res);
+    });
+  const locked =
+    !!l.busy || l.disconnected || l.status!.current?.state === "running";
+  return (
+    <section className="composer">
+      <div className="row">
+        <h3>
+          <Orbit />
+          Natural-language command center
+        </h3>
+        <span className={"pill " + (useAi ? "ok" : "muted")}>
+          {useAi ? "LIVE AI coordinator" : "Offline deterministic parser"}
+        </span>
+      </div>
+      <form
+        className="composerRow"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (prompt.trim()) void run(prompt);
+        }}
+      >
+        <input
+          type="text"
+          aria-label="Natural-language task"
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          placeholder="Describe a fictional Education or Finance task (e.g. Reconcile invoice P-02.)"
+          maxLength={400}
+        />
+        <button
+          className="primary"
+          type="submit"
+          disabled={locked || prompt.trim().length < 3}
+        >
+          <Play />
+          Dispatch task
+        </button>
+      </form>
+      <div className="exampleChips">
+        {examples.map((ex) => (
+          <button
+            key={ex}
+            type="button"
+            disabled={locked}
+            onClick={() => {
+              setPrompt(ex);
+              void run(ex);
+            }}
+          >
+            {ex}
+          </button>
+        ))}
+      </div>
+      {outcome && (
+        <div
+          className={"composerMeta " + (outcome.supported ? "" : "rejected")}
+          role="status"
+        >
+          {outcome.supported ? (
+            <>
+              <b>
+                Routed to {outcome.classification.domain} /{" "}
+                {outcome.classification.case}
+              </b>{" "}
+              (first task: <code>{outcome.classification.first_task}</code>) ·{" "}
+              {useAi
+                ? "Model note: " + outcome.classification.rationale
+                : outcome.classification.rationale}
+            </>
+          ) : (
+            <>
+              <b>Request rejected:</b> {outcome.classification.reject_reason}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function Mission({
   l,
   start,
@@ -479,16 +590,14 @@ function Mission({
           </button>
         </div>
       )}
-      {useAi &&
-        l.status?.current?.state === "halted" &&
-        lastErr && (
-          <div className="aiFallback">
-            <small>{lastErr.detail.reason}</small>
-            <button className="secondaryBtn" onClick={() => setUseAi(false)}>
-              Switch to Offline mode
-            </button>
-          </div>
-        )}
+      {useAi && l.status?.current?.state === "halted" && lastErr && (
+        <div className="aiFallback">
+          <small>{lastErr.detail.reason}</small>
+          <button className="secondaryBtn" onClick={() => setUseAi(false)}>
+            Switch to Offline mode
+          </button>
+        </div>
+      )}
       <label>
         Fictional evidence
         <select
@@ -553,14 +662,7 @@ function Mission({
           (useAi && !aiReady)
         }
         onClick={() =>
-          start(
-            domain,
-            fixture,
-            undefined,
-            true,
-            useAi,
-            demoToken || undefined,
-          )
+          start(domain, fixture, undefined, true, useAi, demoToken || undefined)
         }
       >
         <Play />
@@ -570,6 +672,10 @@ function Mission({
             ? "Start LIVE AI mission"
             : "Start mission"}
       </button>
+      <details className="inviteBox">
+        <summary>Natural-language task composer</summary>
+        <CommandComposer l={l} useAi={useAi} demoToken={demoToken} />
+      </details>
       {l.status!.current && <Result current={l.status!.current} />}
     </aside>
   );
@@ -617,16 +723,23 @@ function Arena({
             const before = hasScores ? Number(d.before.score.toFixed(2)) : 0;
             const after = hasScores ? Number(d.after.score.toFixed(2)) : 0;
             const delta = formatDelta(before, after);
+            const badWork = d.response === "evidence failed verification";
+            const submitted = d.message?.payload;
+            const unchangedReason =
+              d.response === "invalid authentication"
+                ? "Key mismatch prevented attribution to the victim account; no penalty was invented."
+                : d.response === "no verified assignment receipt"
+                  ? "No verified assignment receipt existed for this review; target score remains unchanged."
+                  : "";
             return (
               <div className="findingRow" key={hash}>
                 <b>
                   {displayName(d.actor, l.status!.agents)} · {d.response}
                 </b>
-                {d.attribution && (
-                  <small className="attrNote">
-                    Attribution: {d.attribution}
-                  </small>
-                )}
+                <small className="attrNote">
+                  Action: <code>{d.message?.header?.action}</code> ·
+                  Attribution: {d.attribution || "unknown"}
+                </small>
                 {hasScores && (
                   <div className="repOutcome">
                     <span>
@@ -636,6 +749,42 @@ function Arena({
                     <span className={"delta " + delta.cls}>{delta.label}</span>
                   </div>
                 )}
+                {unchangedReason && (
+                  <div className="whyUnchanged">{unchangedReason}</div>
+                )}
+                {badWork && submitted && (
+                  <div className="diffBox">
+                    <div>
+                      <span>Submitted false evidence</span>
+                      <code>
+                        {submitted.score != null
+                          ? `score: ${submitted.score}`
+                          : submitted.units != null
+                            ? `units: ${submitted.units}`
+                            : JSON.stringify(submitted)}
+                      </code>
+                    </div>
+                    <div>
+                      <span>Independent verifier</span>
+                      <code>Rejected against authoritative source fixture</code>
+                    </div>
+                  </div>
+                )}
+                <details className="techProof">
+                  <summary>Technical proof (signed envelope)</summary>
+                  <pre>
+                    {JSON.stringify(
+                      {
+                        header: d.message?.header,
+                        policy: d.message?.signature?.policy,
+                        response: d.response,
+                        attribution: d.attribution,
+                      },
+                      null,
+                      2,
+                    )}
+                  </pre>
+                </details>
               </div>
             );
           })}
@@ -658,10 +807,13 @@ function Arena({
             })}
           {recovery && (
             <small className="recoveryNote">
-              TrustGuard excluded {names[recovery.detail.excluded]}.{" "}
+              TrustGuard excluded{" "}
+              {displayName(recovery.detail.excluded, l.status!.agents)}.{" "}
               {replacement
                 ? replacement.detail.selected
-                  ? "Selected " + names[replacement.detail.selected] + "."
+                  ? "Selected " +
+                    displayName(replacement.detail.selected, l.status!.agents) +
+                    "."
                   : "No eligible replacement."
                 : "Seeking replacement…"}
             </small>
@@ -1082,12 +1234,15 @@ function App() {
             </div>
           </div>
         )}
+        {ready && tab === 0 && (
+          <CommandComposer l={l} useAi={false} demoToken="" />
+        )}
         {running && (
           <div className="stopbar" role="status">
             <span>
               Mission active ·{" "}
               {l
-                .status!.current.awaiting.map((r: string) => names[r])
+                .status!.current.awaiting.map((r: string) => names[r] || r)
                 .join(", ")}
             </span>
             <button onClick={() => l.stop(l.status!.current.id)}>
@@ -1128,7 +1283,12 @@ function App() {
                   )}
                 </div>
                 <div className="lowerStack">
-                  {tab === 0 && <DeveloperPortal l={l} />}
+                  {tab === 0 && (
+                    <>
+                      <Leaderboard live={l} inspect={pick} />
+                      <DeveloperPortal l={l} />
+                    </>
+                  )}
                   {(tab === 1 || tab === 2) && (
                     <>
                       <AiTrace events={l.events} />
