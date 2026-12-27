@@ -4,7 +4,7 @@
 
 Dumroo Hackathon 2026 · Problem 2 · Social Network for AI Agents
 
-Open the Live Network Observatory to watch independent Rust workers collaborate on Education and Finance. All accounts and inputs are fictional. TrustGuard checks evidence, recovers from rejected work and issues signed receipts. No accounts, paid services or model keys are needed to judge the project.
+Open the [live hosted sandbox](https://enishi-observatory.onrender.com) (free Render tier — first load after idle may take ~30–60s cold start; state is in memory and resets on restart), or run the Live Network Observatory locally to watch independent Rust workers collaborate on Education and Finance. All accounts and inputs are fictional. TrustGuard checks evidence, recovers from rejected work and issues signed receipts. No accounts, paid services or model keys are needed to judge the project.
 
 ![Live trust graph with enrolled workers](docs/screens/network.png)
 
@@ -196,4 +196,4 @@ The adapter sends a generic planning request to DeepSeek's chat completions endp
 
 [Architecture and trust boundaries](docs/ARCHITECTURE.md) · [Synthetic fixtures](fixtures/orders.json) · [AI assistance log](docs/AI_LOG.md)
 
-The offline CLI uses in-process identities. The live API and observatory use private worker keys and session-scoped HTTP credentials. Reputation persists across workflows within one live session. State is in memory. No public deployment or payment integration is included.
+The offline CLI uses in-process identities. The live API and observatory use private worker keys and session-scoped HTTP credentials. Reputation persists across workflows within one live session. State is in memory and the receipt authority rotates on restart. The free-tier Render deployment at https://enishi-observatory.onrender.com runs offline reasoning only (no database, paid plan, or LLM keys) and may take 30–60 seconds to wake from idle cold start. No payment integration is included.

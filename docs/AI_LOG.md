@@ -1,5 +1,13 @@
 # AI assistance log
 
+## Phase 4 (Publish & Free Render Deployment)
+
+- Verified clean Git checkpoint `0eeb821`, exact origin `Yashwanth90012/Enishi`, and 61 tracked files with no secrets, private keys, receipts, or build artifacts.
+- Merged the older remote web-upload commit `1c7c660` (legacy `README.md`) with `--allow-unrelated-histories -X ours`, confirmed the tree was byte-identical to `0eeb821`, and pushed `main` (`f315834`) without force pushing.
+- Created a single free Render Docker web service (`enishi-observatory`, `srv-dcoiqe7b9u1s73f2kr5g`, `/health`, `ENISHI_HOST=0.0.0.0`, `ENISHI_HOSTED=1`, offline reasoning only) at `https://enishi-observatory.onrender.com`.
+- Verified live HTTPS endpoints: `/health` (`200`), `/` and assets (`200` with `nosniff` and CSP), `/runs` (`404` in hosted mode), cross-session isolation (`403`), arbitrary role rejection (`403`), 6-worker enrollment, Education (`1/3`, `learning-plan`), Finance (`flag`, `20000` cents), STOP (`cancelled`), all three attacks (`impersonation`, `fake-reviews`, `bad-work` dropping `abacus` to `33.33`), Quantum Passport classical-only test (`ed25519=True`, `ml_dsa_65=False`, `accepted=False`), receipt verify/tamper (`original=True`, `tampered=False`), and clean session close.
+- Headless Chrome verification against the live site passed all UI flows and caught two minor console issues: a missing `font-src 'self' data:` directive for Vite-inlined woff2 font subsets and a `404` for `/favicon.ico`. Fixed both in `src/api.rs` and `web/index.html` and pushed for auto-deploy.
+
 ## Phase 3 (Live Network Observatory)
 
 Codex started Phase 3, building the React/TypeScript/Vite operator interface (`web/`), the `src/launcher.rs` worker process manager, same-origin static serving with CSP and `nosniff` headers in `src/api.rs`, the isolated classical-only compromise demo in `src/passport.rs`, `DESIGN.md`, `PRODUCT.md`, `Dockerfile`, `.dockerignore`, and the Playwright suite (`web/tests/`). Codex stopped at its usage limit with uncommitted changes and an initial `enishi-observatory:phase3` Docker image.

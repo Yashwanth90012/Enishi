@@ -182,6 +182,12 @@ Open http://127.0.0.1:8080 locally. The image sets ENISHI_HOST=0.0.0.0 inside th
 
 For a private judge environment, terminate HTTPS at an authenticated reverse proxy, keep the backend private, limit traffic per client and disable request body and authorization logging. Serve assets and API from one origin. Keep a single warm instance. A restart loses sessions and rotates the authority. Scale-to-zero cold starts can exceed the browser's 8.5-second timeout. Wait for /health before opening the sandbox. Shared capacity limits do not provide protection against unrestricted public traffic.
 
+### Verified Render free-tier deployment
+
+- Service: `enishi-observatory` (`srv-dcoiqe7b9u1s73f2kr5g`), Docker runtime, `free` plan, region `oregon`, health check `/health`, `ENISHI_HOST=0.0.0.0`, `ENISHI_HOSTED=1`, offline reasoning only (no database, paid plan, or model keys).
+- Live URL: https://enishi-observatory.onrender.com
+- Cold-start and ephemeral limits: Render free tier spins down after inactivity (allow ~30–60 seconds to wake). All sessions, worker keys, and the receipt authority live in memory and reset on restart or redeploy. Save downloaded receipt JSON and `.pub` pins before closing or refreshing.
+
 ### Verified Linux smoke test
 
 `enishi-observatory:phase3` (`135MB`, non-root uid `65534`) passed a local container smoke test on `127.0.0.1:18400:8000`: `/health` returned `200`, same-origin `/` HTML and bundled JS/CSS assets served with `x-content-type-options: nosniff` and CSP, hosted mode returned `404` for legacy `/runs`, launching Education spawned 3 real Linux workers (`1 → 4` `enishi` processes in `/proc`), the mission completed `1/3` with `learning-plan`, receipt verification returned `original=True` / `tampered=False`, the classical-only quantum check returned `ed25519=True` / `ml_dsa_65=False` / `accepted=False`, and closing the session reaped all workers back to `1` process.
