@@ -2,7 +2,7 @@ use crate::passport::Passport;
 use crate::{Result, coordinator::Run, reasoning::Offline, scenarios::Options};
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
     routing::{get, post},
 };
@@ -93,7 +93,11 @@ pub fn router() -> Router {
 fn build(port: u16) -> Router {
     let key = Arc::new(Passport::generate());
     let live = crate::live::router(key.clone(), port)
-        .route("/.well-known/enishi-agent.json", get(agent_manifest));
+        .route("/.well-known/enishi-agent.json", get(agent_manifest))
+        .route(
+            "/receipt/verify",
+            post(verify_receipt).layer(DefaultBodyLimit::max(512 * 1024)),
+        );
     if std::env::var("ENISHI_HOSTED").as_deref() == Ok("1") {
         return live.route(
             "/health",
@@ -147,9 +151,11 @@ async fn agent_manifest() -> impl axum::response::IntoResponse {
             "create_session": "/live",
             "enroll": "/live/{session}/enroll",
             "message": "/live/{session}/message",
-            "control": "/live/{session}/control"
+            "control": "/live/{session}/control",
+            "verify_receipt": "/receipt/verify"
         },
         "allowed_open_capabilities": crate::live::OPEN_CAPS,
+        "waiting_for_capability": true,
         "identity_binding": "key-derived (ext-<sha256-prefix-10>); display name is non-authoritative",
         "attestation_required": true,
         "reputation_floor": 40.0,
@@ -172,6 +178,84 @@ async fn agent_manifest() -> impl axum::response::IntoResponse {
             ("cache-control", "public, max-age=300"),
         ],
         serde_json::to_string_pretty(&body).unwrap_or_default(),
+    )
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifyReceiptReq {
+    receipt_json: String,
+    trusted_pin: String,
+}
+
+async fn verify_receipt(Json(req): Json<VerifyReceiptReq>) -> impl axum::response::IntoResponse {
+    let fail = |status: StatusCode, msg: &str| {
+        (
+            status,
+            [
+                ("content-type", "application/json; charset=utf-8"),
+                ("x-content-type-options", "nosniff"),
+                ("cache-control", "no-store"),
+            ],
+            serde_json::to_string(&json!({"verified": false, "error": msg})).unwrap_or_default(),
+        )
+    };
+    let pin = req.trusted_pin.trim();
+    if pin.is_empty() {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            "Provide a separately trusted issuer public pin (never extracted from the receipt).",
+        );
+    }
+    if req.receipt_json.len() > 480 * 1024 {
+        return fail(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Receipt exceeds the 480 KB verification limit.",
+        );
+    }
+    let receipt: crate::receipts::Receipt = match serde_json::from_str(&req.receipt_json) {
+        Ok(r) => r,
+        Err(_) => {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                "Malformed receipt JSON or unexpected fields.",
+            );
+        }
+    };
+    if let Err(err) = receipt.verify(pin) {
+        return fail(
+            StatusCode::BAD_REQUEST,
+            &format!("Verification rejected: {err}"),
+        );
+    }
+    let first_kind = receipt
+        .events
+        .first()
+        .map(|e| e.kind.as_str())
+        .unwrap_or("");
+    let last_kind = receipt.events.last().map(|e| e.kind.as_str()).unwrap_or("");
+    let body = json!({
+        "verified": true,
+        "policy": receipt.signature.policy,
+        "run_id": receipt.summary["id"],
+        "runtime": receipt.summary["runtime"],
+        "state": receipt.summary["state"],
+        "event_count": receipt.events.len(),
+        "signed_scope": {
+            "first_kind": first_kind,
+            "last_kind": last_kind,
+            "note": "Replay includes only events cryptographically covered by this signed Trust Receipt. Earlier session enrollments are outside its scope unless they occurred during WAITING_FOR_CAPABILITY."
+        },
+        "receipt": receipt,
+    });
+    (
+        StatusCode::OK,
+        [
+            ("content-type", "application/json; charset=utf-8"),
+            ("x-content-type-options", "nosniff"),
+            ("cache-control", "no-store"),
+        ],
+        serde_json::to_string(&body).unwrap_or_default(),
     )
 }
 

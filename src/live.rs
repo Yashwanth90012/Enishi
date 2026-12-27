@@ -218,6 +218,11 @@ enum Control {
         role: String,
         on: bool,
     },
+    #[serde(rename = "compare_team")]
+    CompareTeam {
+        domain: crate::workflow::Domain,
+        case: String,
+    },
     Start {
         workflow: Workflow,
         #[serde(default)]
@@ -226,6 +231,8 @@ enum Control {
         use_ai: bool,
         #[serde(default)]
         demo_token: Option<String>,
+        #[serde(default)]
+        wait_secs: Option<u64>,
     },
     Compose {
         prompt: String,
@@ -233,6 +240,8 @@ enum Control {
         use_ai: bool,
         #[serde(default)]
         demo_token: Option<String>,
+        #[serde(default)]
+        wait_secs: Option<u64>,
     },
     Stop {
         run: String,
@@ -274,6 +283,10 @@ struct Active {
     ai_synthesis: Option<Value>,
     ai_provider: Option<String>,
     ai_model: Option<String>,
+    wait_secs: u64,
+    waiting_for: Option<String>,
+    wait_deadline: Option<Instant>,
+    vacancy: Option<Value>,
 }
 #[derive(Clone)]
 struct OpenTicket {
@@ -315,7 +328,12 @@ impl Session {
     fn snapshot(&self) -> Result<Value> {
         let mut map = json!({});
         for (id, m) in &self.members {
-            map[id] = json!({"profile":m.p,"enabled":m.enabled,"reputation":self.db.get(id)?});
+            map[id] = json!({
+                "profile": m.p,
+                "enabled": m.enabled,
+                "reputation": self.db.get(id)?,
+                "capability_reputation": self.db.capability_map(id)?,
+            });
         }
         Ok(map)
     }
@@ -368,18 +386,39 @@ impl Session {
         for id in stale {
             self.connect(&id, false, "heartbeat timeout")
         }
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|a| Instant::now() > a.deadline)
-        {
-            self.finish("halted", json!({"reason":"assignment timeout"}))?;
+        if let Some(a) = &self.active {
+            if let (Some(cap), Some(dl)) = (&a.waiting_for, a.wait_deadline) {
+                if Instant::now() > dl {
+                    let cap = cap.clone();
+                    self.finish(
+                        "halted",
+                        json!({"reason": format!("waiting for capability '{cap}' timed out"), "missing_capability": cap}),
+                    )?;
+                }
+            } else if Instant::now() > a.deadline {
+                self.finish("halted", json!({"reason":"assignment timeout"}))?;
+            }
         }
         Ok(())
     }
     fn status(&self) -> Result<Value> {
         let current = match &self.active {
             None => self.last.clone(),
+            Some(a) if a.waiting_for.is_some() => {
+                let remaining = a
+                    .wait_deadline
+                    .map(|d| d.saturating_duration_since(Instant::now()).as_secs())
+                    .unwrap_or(0);
+                json!({
+                    "id": a.id,
+                    "workflow": a.workflow,
+                    "state": "waiting_for_capability",
+                    "awaiting": [],
+                    "waiting_for": a.waiting_for,
+                    "vacancy": a.vacancy,
+                    "remaining_secs": remaining,
+                })
+            }
             Some(a) => {
                 json!({"id":a.id,"workflow":a.workflow,"state":"running","awaiting":a.jobs.keys().collect::<Vec<_>>()})
             }
@@ -599,13 +638,35 @@ impl Session {
                 }
                 if !on {
                     self.connect(&role, false, "operator revoked access")
+                } else {
+                    self.check_waiting_rediscovery("operator enabled worker")?;
                 }
                 self.status()
+            }
+            Control::CompareTeam { domain, case } => {
+                let wf = Workflow { domain, case };
+                wf.validate()?;
+                let order = wf.tasks();
+                let graph = crate::team::build_dependency_graph(&wf, &order);
+                let live_inputs = self.team_inputs(false)?;
+                let excluded = self
+                    .active
+                    .as_ref()
+                    .map(|a| a.excluded.clone())
+                    .unwrap_or_default();
+                let live_report = crate::team::compose(&live_inputs, &order, &excluded);
+                Ok(json!({
+                    "workflow": wf,
+                    "dependency_graph": graph,
+                    "live": live_report,
+                    "benchmark": crate::team::synthetic_benchmark(),
+                }))
             }
             Control::Compose {
                 prompt,
                 use_ai,
                 demo_token,
+                wait_secs,
             } => {
                 if use_ai {
                     let cfg = self
@@ -647,7 +708,7 @@ impl Session {
                     domain,
                     case: cls.case.clone(),
                 };
-                let mut started = self.start(workflow, None, false)?;
+                let mut started = self.start(workflow, None, false, wait_secs.unwrap_or(0))?;
                 started["supported"] = json!(true);
                 started["classification"] = json!(cls);
                 Ok(started)
@@ -657,6 +718,7 @@ impl Session {
                 probe,
                 use_ai,
                 demo_token,
+                wait_secs,
             } => {
                 if use_ai {
                     let cfg = self
@@ -681,7 +743,7 @@ impl Session {
                         return Err(Invalid("Global AI demo quota exhausted"));
                     }
                 }
-                self.start(workflow, probe, use_ai)
+                self.start(workflow, probe, use_ai, wait_secs.unwrap_or(0))
             }
             Control::Stop { run } => {
                 if self.active.as_ref().is_none_or(|a| a.id != run) {
@@ -702,88 +764,12 @@ impl Session {
     }
     fn enroll(&mut self, token: &str, m: Message) -> Result<Value> {
         if let Some(open_ticket) = self.open_tickets.get(token).cloned() {
-            if open_ticket.created.elapsed() > Duration::from_secs(120) || self.active.is_some() {
-                return Err(Invalid("open invitation expired or run active"));
-            }
-            if let Some(vc) = m.payload.get("verified_capabilities")
-                && vc.as_array().is_some_and(|a| !a.is_empty())
-            {
-                return Err(Invalid("self-attestation rejected"));
-            }
-            let key = m.payload["public_key"]
-                .as_str()
-                .ok_or(Invalid("missing key"))?;
-            let name = m.payload["name"]
-                .as_str()
-                .ok_or(Invalid("missing display name"))?;
-            let owner = m.payload["owner"]
-                .as_str()
-                .ok_or(Invalid("missing owner"))?;
-            let caps: Vec<String> = serde_json::from_value(m.payload["capabilities"].clone())
-                .map_err(|_| Invalid("invalid capabilities list"))?;
-            let p = build_open_profile(
-                name,
-                owner,
-                key.into(),
-                caps,
-                &open_ticket.allowed_capabilities,
-            )?;
-            if self.members.contains_key(&p.id)
+            if open_ticket.created.elapsed() > Duration::from_secs(120)
                 || self
-                    .members
-                    .values()
-                    .any(|w| crate::passport::overlaps(&w.p.public_key, key))
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.waiting_for.is_none())
             {
-                return Err(Invalid("duplicate agent identity"));
-            }
-            if m.header.sender != p.id
-                || m.header.recipient != "network"
-                || m.header.action != "enroll"
-            {
-                return Err(Invalid("open enrollment scope mismatch"));
-            }
-            m.authenticate(key, &self.sid)?;
-            self.open_tickets.remove(token);
-            let agent_id = p.id.clone();
-            let member_token = id();
-            let mut pending_challenges = BTreeMap::new();
-            let mut challenges = vec![];
-            for cap in &p.capabilities {
-                let cid = id();
-                let input = challenge_input(cap, &cid);
-                pending_challenges.insert(cap.clone(), input.clone());
-                challenges.push(Job {
-                    run: self.sid.clone(),
-                    action: "attest".into(),
-                    task: cap.clone(),
-                    recipient: "network".into(),
-                    input,
-                });
-            }
-            self.event(
-                "registration",
-                json!({"profile":p,"message":m,"ed25519":true,"ml_dsa_65":true,"open":true,"challenges_issued":challenges.len()}),
-            );
-            self.members.insert(
-                agent_id.clone(),
-                Member {
-                    p,
-                    token: member_token.clone(),
-                    enabled: true,
-                    disabled_at: None,
-                    managed: false,
-                    last: Instant::now(),
-                    pending_challenges,
-                },
-            );
-            return Ok(json!({
-                "agent_id": agent_id,
-                "token": member_token,
-                "challenges": challenges,
-            }));
-        }
-        if let Some(open_ticket) = self.open_tickets.get(token).cloned() {
-            if open_ticket.created.elapsed() > Duration::from_secs(120) || self.active.is_some() {
                 return Err(Invalid("open invitation expired or run active"));
             }
             if let Some(vc) = m.payload.get("verified_capabilities")
@@ -922,7 +908,13 @@ impl Session {
         );
         Ok(json!({"token":token,"challenges":challenges}))
     }
-    fn start(&mut self, w: Workflow, probe: Option<String>, use_ai: bool) -> Result<Value> {
+    fn start(
+        &mut self,
+        w: Workflow,
+        probe: Option<String>,
+        use_ai: bool,
+        wait_secs: u64,
+    ) -> Result<Value> {
         w.validate()?;
         if self.active.is_some() || self.archive.len() >= 24 {
             return Err(Invalid("busy or run limit reached"));
@@ -984,6 +976,13 @@ impl Session {
             );
         }
         let task_order = w.tasks();
+        let effective_wait = if probe.is_some() {
+            0
+        } else {
+            wait_secs.min(120)
+        };
+        let graph = crate::team::build_dependency_graph(&w, &task_order);
+        let trial = probe.as_deref() == Some("bad-work");
         self.active = Some(Active {
             id: run.clone(),
             workflow: w,
@@ -994,7 +993,7 @@ impl Session {
             jobs,
             deadline: deadline(),
             initial,
-            trial: probe.as_deref() == Some("bad-work"),
+            trial,
             use_ai,
             task_order,
             ai_pending: use_ai,
@@ -1003,11 +1002,26 @@ impl Session {
             ai_synthesis: None,
             ai_provider,
             ai_model,
+            wait_secs: effective_wait,
+            waiting_for: None,
+            wait_deadline: None,
+            vacancy: None,
         });
+        if actors.is_empty() {
+            let team_inputs = self.team_inputs(trial)?;
+            let report = crate::team::compose(&team_inputs, &task_order, &BTreeSet::new());
+            self.event("team_plan", json!({"run": run, "dependency_graph": graph}));
+            self.event(
+                "team_composed",
+                json!({"run": run, "stage": "initial", "report": report}),
+            );
+        }
         if !use_ai && actors.is_empty() {
             self.advance()?
         }
-        Ok(json!({"id":run,"reasoning":if use_ai{"live-ai"}else{"offline"}}))
+        Ok(
+            json!({"id":run,"reasoning":if use_ai{"live-ai"}else{"offline"},"wait_secs":effective_wait}),
+        )
     }
     fn finish(&mut self, state: &str, result: Value) -> Result<()> {
         let a = self.active.take().ok_or(Invalid("inactive run"))?;
@@ -1056,6 +1070,68 @@ impl Session {
             })
             .map(|m| Ok((m.p.clone(), self.db.get(&m.p.id)?.score)))
             .collect()
+    }
+    fn team_inputs(&self, trial_initial: bool) -> Result<Vec<crate::team::CandidateInput>> {
+        let active_jobs: BTreeSet<&str> = self
+            .active
+            .as_ref()
+            .map(|a| a.jobs.keys().map(|k| k.as_str()).collect())
+            .unwrap_or_default();
+        self.members
+            .values()
+            .filter(|m| !trial_initial || m.p.id == "abacus")
+            .map(|m| {
+                Ok(crate::team::CandidateInput {
+                    profile: m.p.clone(),
+                    global: self.db.get(&m.p.id)?,
+                    cap_stats: self.db.capability_map(&m.p.id)?,
+                    active_workload: u32::from(active_jobs.contains(m.p.id.as_str())),
+                })
+            })
+            .collect()
+    }
+    fn check_waiting_rediscovery(&mut self, trigger: &str) -> Result<()> {
+        let (run_id, leader, missing_cap, step, task_order, excluded) = {
+            let Some(a) = &self.active else {
+                return Ok(());
+            };
+            let Some(cap) = a.waiting_for.clone() else {
+                return Ok(());
+            };
+            (
+                a.id.clone(),
+                a.workflow.leader(),
+                cap,
+                a.step,
+                a.task_order,
+                a.excluded.clone(),
+            )
+        };
+        if !self.members.get(leader).is_some_and(|m| m.p.available) {
+            return Ok(());
+        }
+        let roster = self.roster()?;
+        let (winner, _) = discovery::rank(&roster, &missing_cap, &excluded);
+        let Some(recruited) = winner else {
+            return Ok(());
+        };
+        if let Some(a) = self.active.as_mut() {
+            a.waiting_for = None;
+            a.wait_deadline = None;
+            a.vacancy = None;
+        }
+        self.event(
+            "vacancy_resolved",
+            json!({"run": run_id, "capability": missing_cap, "recruited": recruited, "trigger": trigger}),
+        );
+        let remaining: Vec<&str> = task_order[step..].to_vec();
+        let inputs = self.team_inputs(false)?;
+        let recomposed = crate::team::compose(&inputs, &remaining, &excluded);
+        self.event(
+            "team_recomposed",
+            json!({"run": run_id, "stage": "vacancy_resolved", "preserved_steps": step, "report": recomposed}),
+        );
+        self.advance()
     }
     fn schedule(&mut self, actor: &str, job: Job) {
         self.event(
@@ -1133,6 +1209,9 @@ impl Session {
                 "attestation",
                 json!({"role":actor,"capability":cap,"passed":passed,"reason":reason,"verified_capabilities":verified_list}),
             );
+            if passed {
+                self.check_waiting_rediscovery("capability attested")?;
+            }
             return Ok(
                 json!({"attested":passed,"capability":cap,"verified_capabilities":verified_list}),
             );
@@ -1152,6 +1231,9 @@ impl Session {
             };
             self.heartbeat.insert(actor.clone(), now());
             self.connect(&actor, online, reason);
+            if online {
+                self.check_waiting_rediscovery("signed heartbeat")?;
+            }
             let job = self
                 .active
                 .as_ref()
@@ -1286,7 +1368,39 @@ impl Session {
                             a.ai_dispatched = false;
                         }
                     } else {
-                        self.finish("halted", json!({"reason":"no eligible partner"}))?
+                        let wait_info = self.active.as_ref().and_then(|a| {
+                            (a.wait_secs > 0).then(|| {
+                                (
+                                    a.id.clone(),
+                                    a.task_order[a.step].to_string(),
+                                    a.wait_secs,
+                                    a.step,
+                                )
+                            })
+                        });
+                        if let Some((run_id, missing_cap, secs, preserved_steps)) = wait_info {
+                            let dl = Instant::now() + Duration::from_secs(secs);
+                            let vacancy = json!({
+                                "run": run_id,
+                                "missing_capability": missing_cap,
+                                "required_permission": format!("read:{missing_cap}"),
+                                "deadline_secs": secs,
+                                "expires_at": now() + secs,
+                                "preserved_steps": preserved_steps,
+                                "scope": "private-sandbox-only",
+                                "reason": "No attested, authorized, online partner met the trust floor.",
+                            });
+                            if let Some(a) = self.active.as_mut() {
+                                a.jobs.clear();
+                                a.waiting_for = Some(missing_cap);
+                                a.wait_deadline = Some(dl);
+                                a.deadline = dl;
+                                a.vacancy = Some(vacancy.clone());
+                            }
+                            self.event("waiting_for_capability", vacancy);
+                        } else {
+                            self.finish("halted", json!({"reason":"no eligible partner"}))?
+                        }
                     }
                 }
                 NextStep::Done => self.finish("completed", m.payload.clone())?,
@@ -1308,6 +1422,15 @@ impl Session {
                     if a.excluded.len() >= 2 || h.action == "result" {
                         self.finish("halted", json!({"reason":"no further retry"}))?
                     } else {
+                        let (run_id, step, task_order, excluded) =
+                            (a.id.clone(), a.step, a.task_order, a.excluded.clone());
+                        let remaining: Vec<&str> = task_order[step..].to_vec();
+                        let inputs = self.team_inputs(false)?;
+                        let recomposed = crate::team::compose(&inputs, &remaining, &excluded);
+                        self.event(
+                            "team_recomposed",
+                            json!({"run": run_id, "stage": "failure_recovery", "preserved_steps": step, "report": recomposed}),
+                        );
                         self.advance()?
                     }
                     return Err(Invalid("evidence failed verification"));
@@ -1347,9 +1470,9 @@ impl Session {
             return Ok(NextStep::Discover(selected));
         }
         let valid = a.workflow.valid(&job.task, &m.payload);
-        let transition = self
-            .db
-            .record(actor, &format!("{}/{}", a.id, job.task), valid)?;
+        let transition =
+            self.db
+                .record_with_cap(actor, &format!("{}/{}", a.id, job.task), &job.task, valid)?;
         let next = if !valid {
             NextStep::Retry
         } else if job.task == "result" {
@@ -1591,10 +1714,13 @@ async fn route(
         let mut meta = json!(meta_struct);
         meta["enforced_order"] = json!(enforced_order);
         meta["requested_first_task"] = json!(cls.first_task);
-        let mut started = s.start(workflow, None, true).map_err(|e| match e {
-            Invalid(m) => deny(m),
-            _ => deny("internal error"),
-        })?;
+        let wait_secs = data["wait_secs"].as_u64().unwrap_or(0).min(120);
+        let mut started = s
+            .start(workflow, None, true, wait_secs)
+            .map_err(|e| match e {
+                Invalid(m) => deny(m),
+                _ => deny("internal error"),
+            })?;
         s.event("ai_call", meta);
         if let Some(a) = s.active.as_mut() {
             a.task_order = enforced_order;
@@ -1821,6 +1947,17 @@ fn spawn_ai_step(
                             a.ai_pending = false;
                             a.ai_dispatched = false;
                             a.deadline = deadline();
+                        }
+                        if let Some((run_id, graph)) = s.active.as_ref().map(|a| {
+                            (
+                                a.id.clone(),
+                                crate::team::build_dependency_graph(&a.workflow, &enforced_order),
+                            )
+                        }) {
+                            s.event(
+                                "team_plan",
+                                json!({"run": run_id, "dependency_graph": graph, "source": "ai-plan-validated"}),
+                            );
                         }
                         let _ = s.advance();
                     }

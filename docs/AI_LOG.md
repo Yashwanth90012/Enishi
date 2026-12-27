@@ -1,5 +1,32 @@
 # AI assistance log
 
+## Final Phase — Mission Intelligence & Code Freeze Candidate
+
+Preserved checkpoint `b1e3e46` and implemented only the three requested Mission Intelligence features, then froze scope.
+
+1. **ENISHI Team Composer (`src/reputation.rs`, `src/team.rs`, `src/live.rs`, `web/src/team.tsx`)**:
+   - Added capability-specific verified reputation tracking in SQLite (`work.capability`) using the exact existing transparent formula `100 × (2 + s) / (4 + s + 2 × f)` (neutral prior `50.0` with `0` samples) and returning exact sample counts.
+   - Built bounded dependency-graph team composition (`assessment → curriculum`; `po → receipt` or `receipt → po`) with hard filters (excluded, missing/unverified capability, unauthorized tool permission, offline, global OR capability score `< 40.0`), explicit heuristic weights (`0.50` capability trust, `0.15` availability, `0.15` workload, `0.10` ownership diversity, `0.10` backup coverage), deterministic tie-breaking, backup IDs, rejected candidates, and an explicitly labeled synthetic benchmark comparing Team Composer against a naive highest-global-reputation baseline (`assessment=specialist-b,curriculum=generalist-a` score `85.63` vs `generalist-a,generalist-a` score `69.05`). Heuristic scores are documented as **not calibrated probabilities** and do not claim universal superiority.
+   - On worker failure, only remaining unfinished slots are recomposed (`team_recomposed`), preserving verified upstream evidence.
+   - Exposed `capability_reputation` inside Agent Profile & Trust Passport.
+
+2. **WAITING_FOR_CAPABILITY — Self-Organizing Network (`src/live.rs`, `web/src/main.tsx`)**:
+   - Added bounded configurable `wait_secs` (`0..=120`, forced `0` on attack probes to preserve safe-halt semantics). When no eligible attested partner exists, missions enter `WAITING_FOR_CAPABILITY` with a private sandbox vacancy descriptor (`missing_capability`, `required_permission`, deadline, `private-sandbox-only`).
+   - Permitted open enrollment while waiting (duplicate/expired/unauthorized claims stay blocked) and implemented event-driven rediscovery (`check_waiting_rediscovery`) triggered only by successful `attestation`, signed `heartbeat`, or operator re-enable—never busy-polling or repeating LLM calls. Deadline expiry halts cleanly; `STOP` cancels immediately so late arrivals cannot restart the mission.
+   - Added a `VacancyBanner` UI displaying missing capability, countdown, one-click scoped invite generator (`enishi join`), and `STOP`.
+
+3. **Trust Replay — AI Agent Flight Recorder (`src/api.rs`, `src/receipts.rs`, `web/src/replay.tsx`)**:
+   - Added stateless `POST /receipt/verify` with a bounded `512 KB` body limit (`480 KB` receipt cap) enforcing a **separately trusted issuer public pin** (never extracted from the receipt), rejecting missing pins, wrong pins, tampered JSON, malformed/unexpected fields, and oversized payloads.
+   - **Real bug caught & fixed during verification**: `Receipt::verify_live()` previously validated senders only against `summary["initial"]`, rejecting mid-mission open agents enrolled during `WAITING_FOR_CAPABILITY`. Added full hybrid-signature verification for in-receipt `registration` events (preventing overwriting existing agents) so self-organized mission receipts pass offline and replay verification cleanly.
+   - Built interactive read-only Flight Recorder (`Play/Pause`, step back/forward, jump start/end, seek scrubber, speed, reconstructed orbital graph & state, evidence inspector) strictly folding `events[0..=cursor]` over `summary.initial` with no agent reruns, LLM calls, or reputation mutations, and explicit signed-scope notice.
+
+- **Verification**:
+  - `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --locked --bin enishi`, and `cargo test --locked`: **44 passed, 0 failed** (including new `capability_scores_use_same_formula_with_neutral_prior` and 3 tests in `tests/mission_intel.rs`).
+  - `npm --prefix web run typecheck && npm --prefix web run build`: **passed** (`313.19 kB` JS, `32.74 kB` CSS).
+  - Playwright Chrome suite: verified all 6 tests (`command_center.spec.ts`, `inspect.spec.ts`, `judge.spec.ts`, `mission_intel.spec.ts`), fixed mobile overflow wrapping (`433px → <= 390px`), and scoped strict-mode selectors (`Hash chain`, `.discovery`).
+  - Linux Docker `enishi-observatory:final-freeze` (`3b05403af89e`, `136MB`): `UID=65534`, `MANIFEST=enishi-agent-v1`, `VERIFY_EP=/receipt/verify`, `WAIT_CAP=True`, `ONLINE_WITHOUT_ASSESSMENT=5` (`LINUX_PROCS=6`), `COMPARE_LIVE_COMPLETE=False MISSING=assessment`, `WAITING_REACHED=True`, real Linux `enishi join` self-recruited and completed `SELF_ORGANIZED_COMPLETED=True DECISION=learning-plan`, `REPLAY_VERIFY=True EVENTS=28 TAMPER_STATUS=400`, `LINUX_PROCS_AFTER_CLOSE=1`.
+- **Honest limitations**: No new live Groq calls were sent in this code-freeze phase (prior 9-call Groq `openai/gpt-oss-120b` validation in Phase 6 remains documented below). Team Composer weights are transparent heuristics, not calibrated probabilities. State remains in memory; free Render cold-start/restart resets sessions and rotates the ephemeral issuer key. No push or Render redeploy performed yet pending acceptance/approval.
+
 ## Final UX & Dynamic Task Upgrade (Light Pearl-Porcelain Design)
 
 Preserved checkpoint `5449bf9` and all existing security, cryptography, AI-budget, attestation, STOP, and receipt invariants. No remote push or Render deployment was performed yet.

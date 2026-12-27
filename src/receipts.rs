@@ -65,6 +65,30 @@ impl Receipt {
                 return Err(Invalid("broken chain"));
             }
             prev = &e.hash;
+            if e.kind == "registration" {
+                let d = &e.detail;
+                let p = &d["profile"];
+                let pid = p["id"].as_str().ok_or(Invalid("invalid registration id"))?;
+                let key = p["public_key"]
+                    .as_str()
+                    .ok_or(Invalid("invalid registration key"))?;
+                let msg: Message = serde_json::from_value(d["message"].clone())?;
+                if agents.get(pid).is_some()
+                    || msg.header.sender != pid
+                    || msg.header.action != "enroll"
+                    || msg.header.recipient != "network"
+                    || hash(&msg.payload) != msg.header.payload_hash
+                    || p["fingerprint"] != hash(&key)
+                {
+                    return Err(Invalid("invalid registration event"));
+                }
+                verify(key, MESSAGE, &msg.header, &msg.signature)?;
+                agents[pid] = json!({
+                    "profile": p,
+                    "reputation": Stats::new(0, 0),
+                });
+                continue;
+            }
             if e.kind != "network" {
                 continue;
             }

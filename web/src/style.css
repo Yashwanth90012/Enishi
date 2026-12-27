@@ -1900,6 +1900,266 @@ dialog::backdrop {
   display: none;
 }
 
+/* Final Phase — Team Composer, Vacancy Banner & Trust Replay */
+.waitToggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.teamPanel .row {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.depGraph {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  color: var(--gold);
+}
+
+.depGraph .pill {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.depStep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.depArrow {
+  color: var(--ink-3);
+  font-weight: 700;
+}
+
+.teamWeights {
+  margin-top: 8px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+
+.teamSlots {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.teamSlot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(31, 122, 97, 0.28);
+  background: var(--jade-soft);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.teamSlot > div,
+.discRow > div,
+.benchBox code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.teamPanel details summary {
+  overflow-wrap: anywhere;
+}
+
+.teamReasons {
+  margin-top: 8px;
+  display: grid;
+  gap: 2px;
+}
+
+.benchBox {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+}
+
+.vacancyBar {
+  background: linear-gradient(135deg, #ffffff, var(--gold-soft));
+  border: 1px solid rgba(158, 125, 71, 0.55);
+  border-radius: 16px;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  box-shadow: var(--shadow-md);
+}
+
+.vacancyHead {
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.stopDanger {
+  background: var(--alert) !important;
+  color: var(--pearl) !important;
+  border-color: var(--alert) !important;
+}
+
+.receiptStack {
+  display: grid;
+  gap: 20px;
+  padding-bottom: 44px;
+}
+
+.receiptStack .receiptPage {
+  padding-bottom: 0;
+}
+
+.replayBox {
+  padding: 22px 24px;
+}
+
+.replayBox .row {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.replayImport {
+  margin-top: 12px;
+}
+
+.replayImport summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--blue);
+  font-weight: 650;
+}
+
+.replayForm {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.replayForm label {
+  display: grid;
+  gap: 6px;
+}
+
+.replayForm textarea {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--hair-strong);
+  background: var(--paper);
+  font: 11.5px/1.45 "Cascadia Code", Consolas, monospace;
+}
+
+.replayLock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.replayActive {
+  margin-top: 14px;
+  display: grid;
+  gap: 12px;
+}
+
+.replayControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.replayControls input[type="range"] {
+  flex: 1;
+  min-width: 160px;
+  accent-color: var(--blue);
+}
+
+.replayControls select {
+  width: auto;
+  margin-top: 0;
+  padding: 6px 10px;
+}
+
+.replayGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.replayStage {
+  position: relative;
+  height: 410px;
+  border-radius: 16px;
+  border: 1px solid var(--hair-strong);
+  background:
+    radial-gradient(ellipse at 50% 48%, rgba(60, 110, 145, 0.06), transparent 60%),
+    radial-gradient(ellipse at 50% 50%, #ffffff, rgba(237, 242, 248, 0.85));
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.replayStage .node {
+  pointer-events: none;
+  width: clamp(48px, 8%, 68px);
+}
+
+.replayStage .hub {
+  width: min(15%, 94px);
+}
+
+.replayStage .tag {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  top: calc(100% + 5px);
+}
+
+.replayWaitBadge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 6;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  background: var(--gold-soft);
+  border: 1px solid rgba(158, 125, 71, 0.45);
+  color: #7c5e27;
+}
+
+.replayInspector {
+  border: 1px solid var(--hair);
+  background: var(--paper);
+  border-radius: 14px;
+  padding: 14px;
+  display: grid;
+  gap: 8px;
+}
+
+.replayInspector pre {
+  max-height: 210px;
+  font-size: 11px;
+}
+
+@media (max-width: 860px) {
+  .replayGrid {
+    grid-template-columns: 1fr;
+  }
+  .replayStage {
+    height: 360px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;

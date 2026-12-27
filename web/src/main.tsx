@@ -37,6 +37,8 @@ import {
   describe,
 } from "./graph";
 import { useLive, Live, Data, EventRow } from "./runtime";
+import { TeamComposerPanel } from "./team";
+import { TrustReplay } from "./replay";
 import "./style.css";
 
 const tabs = ["Network", "Live Mission", "Attack Arena", "Trust Receipts"];
@@ -404,7 +406,10 @@ function CommandComposer({
       setOutcome(res);
     });
   const locked =
-    !!l.busy || l.disconnected || l.status!.current?.state === "running";
+    !!l.busy ||
+    l.disconnected ||
+    l.status!.current?.state === "running" ||
+    l.status!.current?.state === "waiting_for_capability";
   return (
     <section className="composer">
       <div className="row">
@@ -484,9 +489,17 @@ function CommandComposer({
 
 function Mission({
   l,
+  domain,
+  choose,
+  fixture,
+  pick,
   start,
 }: {
   l: Live;
+  domain: string;
+  choose: (d: string) => void;
+  fixture: string;
+  pick: (c: string) => void;
   start: (
     domain: string,
     c: string,
@@ -494,12 +507,12 @@ function Mission({
     recover?: boolean,
     useAi?: boolean,
     demoToken?: string,
+    waitSecs?: number,
   ) => void;
 }) {
-  const [domain, choose] = useState("education"),
-    [fixture, pick] = useState("standard"),
-    [useAi, setUseAi] = useState(false),
-    [demoToken, setDemoToken] = useState("");
+  const [useAi, setUseAi] = useState(false),
+    [demoToken, setDemoToken] = useState(""),
+    [waitMissing, setWaitMissing] = useState(true);
   const aiStatus = l.status?.reasoning_status;
   const aiReady =
     !!aiStatus?.hosted_ai_enabled &&
@@ -653,16 +666,33 @@ function Mission({
           ? "Each collaborating agent calls the configured server-side model (4 calls per mission). Rust independently verifies every claim, ID and calculation."
           : "Agents discover qualified partners automatically after capability attestation. Deterministic checks verify every score and calculation."}
       </p>
+      <label className="waitToggle">
+        <input
+          type="checkbox"
+          checked={waitMissing}
+          onChange={(e) => setWaitMissing(e.target.checked)}
+        />{" "}
+        Wait for missing capability if absent (45s)
+      </label>
       <button
         className="primary"
         disabled={
           !!l.busy ||
           l.disconnected ||
           l.status!.current?.state === "running" ||
+          l.status!.current?.state === "waiting_for_capability" ||
           (useAi && !aiReady)
         }
         onClick={() =>
-          start(domain, fixture, undefined, true, useAi, demoToken || undefined)
+          start(
+            domain,
+            fixture,
+            undefined,
+            true,
+            useAi,
+            demoToken || undefined,
+            waitMissing ? 45 : 0,
+          )
         }
       >
         <Play />
@@ -708,7 +738,10 @@ function Arena({
     recent.find((e) => e.kind === "discovery" && e.index > recovery.index);
   const test = l.events.findLast((e) => e.kind === "quantum")?.detail;
   const locked =
-    !!l.busy || l.disconnected || l.status!.current?.state === "running";
+    !!l.busy ||
+    l.disconnected ||
+    l.status!.current?.state === "running" ||
+    l.status!.current?.state === "waiting_for_capability";
   return (
     <aside className="glass panel arena">
       <h3>
@@ -887,7 +920,10 @@ function Receipts({ l }: { l: Live }) {
     .reverse();
   const [id, select] = useState(""),
     [view, show] = useState<Data>(),
-    [validation, report] = useState<Data>();
+    [validation, report] = useState<Data>(),
+    [replayPair, setReplayPair] = useState<{ raw: string; pin: string } | null>(
+      null,
+    );
   const run = id || runs[0]?.detail.id;
   useEffect(() => {
     show(undefined);
@@ -911,6 +947,7 @@ function Receipts({ l }: { l: Live }) {
       report(await l.cmd({ op: "verify", run, tamper })),
     );
   return (
+    <div className="receiptStack">
     <div className="receiptPage">
       <aside className="glass panel">
         <h3>
@@ -998,6 +1035,14 @@ function Receipts({ l }: { l: Live }) {
               <button onClick={() => l.download(run + ".pub", l.authority)}>
                 Public pin
               </button>
+              <button
+                onClick={() =>
+                  setReplayPair({ raw: view.raw, pin: l.authority })
+                }
+              >
+                <Play />
+                Trust Replay
+              </button>
             </div>
             <p role="status">
               {validation && validation.run === run
@@ -1048,6 +1093,78 @@ function Receipts({ l }: { l: Live }) {
         )}
       </section>
     </div>
+    <TrustReplay
+      initialRaw={replayPair?.raw}
+      initialPin={replayPair?.pin}
+    />
+    </div>
+  );
+}
+
+function VacancyBanner({ l }: { l: Live }) {
+  const cur = l.status!.current;
+  const cap = cur.waiting_for || cur.vacancy?.missing_capability || "capability";
+  const [invite, setInvite] = useState<Data | null>(null);
+  const [copied, setCopied] = useState(false);
+  const issue = () =>
+    l.act("open_invite", async () => {
+      const res = await l.cmd({
+        op: "open_invite",
+        allowed_capabilities: [cap],
+      });
+      setInvite(res);
+      setCopied(false);
+    });
+  const cliCmd = invite
+    ? `echo ${invite.ticket} | enishi join --url ${window.location.origin} --session ${l.id} --name "Specialist Agent" --owner "team-recruit" --capabilities ${cap}`
+    : "";
+  return (
+    <div className="vacancyBar" role="status">
+      <div className="row vacancyHead">
+        <div>
+          <span className="pill warn">WAITING_FOR_CAPABILITY</span>{" "}
+          <b>
+            Missing verified capability: <code>{cap}</code>
+          </b>{" "}
+          <small>
+            Private sandbox vacancy · {cur.remaining_secs ?? 0}s left · Zero LLM
+            retries; resumes automatically upon enrollment attestation or
+            heartbeat.
+          </small>
+        </div>
+        <div className="tools">
+          <button
+            className="secondaryBtn"
+            disabled={!!l.busy || l.disconnected}
+            onClick={issue}
+          >
+            Generate invite for {cap}
+          </button>
+          <button className="stopDanger" onClick={() => l.stop(cur.id)}>
+            <Square />
+            STOP
+          </button>
+        </div>
+      </div>
+      {invite && (
+        <div className="ticketOut">
+          <small>
+            Single-use ticket ({invite.expires_in_secs}s TTL) scoped strictly to{" "}
+            <code>{cap}</code>:
+          </small>
+          <code>{cliCmd}</code>
+          <button
+            className="link"
+            onClick={() => {
+              navigator.clipboard?.writeText(cliCmd).catch(() => {});
+              setCopied(true);
+            }}
+          >
+            <Copy /> {copied ? "Copied CLI command" : "Copy CLI command"}
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -1055,10 +1172,13 @@ function App() {
   const l = useLive(),
     [tab, go] = useState(0),
     [inspect, pick] = useState(""),
+    [missionDomain, setMissionDomain] = useState("education"),
+    [missionFixture, setMissionFixture] = useState("standard"),
     [reduce, toggle] = useState(
       matchMedia("(prefers-reduced-motion: reduce)").matches,
     );
   const running = l.status?.current?.state === "running";
+  const waiting = l.status?.current?.state === "waiting_for_capability";
   const ready = l.status && l.catalog;
   function start(
     domain: string,
@@ -1067,6 +1187,7 @@ function App() {
     recover = true,
     useAi = false,
     demoToken?: string,
+    waitSecs = 0,
   ) {
     void l.act("start", async () => {
       const roles = domain === "finance" ? [...fin] : [...edu];
@@ -1090,6 +1211,7 @@ function App() {
         workflow: { domain, case: fixture },
         probe,
         use_ai: useAi,
+        wait_secs: probe ? 0 : waitSecs,
         ...(demoToken ? { demo_token: demoToken } : {}),
       });
     });
@@ -1237,6 +1359,7 @@ function App() {
         {ready && tab === 0 && (
           <CommandComposer l={l} useAi={false} demoToken="" />
         )}
+        {waiting && <VacancyBanner l={l} />}
         {running && (
           <div className="stopbar" role="status">
             <span>
@@ -1277,7 +1400,14 @@ function App() {
                   {tab === 0 ? (
                     <Roster live={l} inspect={pick} go={() => go(1)} />
                   ) : tab === 1 ? (
-                    <Mission l={l} start={start} />
+                    <Mission
+                      l={l}
+                      domain={missionDomain}
+                      choose={setMissionDomain}
+                      fixture={missionFixture}
+                      pick={setMissionFixture}
+                      start={start}
+                    />
                   ) : (
                     <Arena l={l} start={start} />
                   )}
@@ -1292,6 +1422,12 @@ function App() {
                   {(tab === 1 || tab === 2) && (
                     <>
                       <AiTrace events={l.events} />
+                      <TeamComposerPanel
+                        events={l.events}
+                        live={l}
+                        domain={missionDomain}
+                        fixture={missionFixture}
+                      />
                       <DiscoveryFeed events={l.events} />
                     </>
                   )}

@@ -54,7 +54,9 @@ test("judge journey", async ({ page: p }) => {
   await click(p, "Start mission");
   await completed(p);
   await expect(p.locator(".result")).toContainText("ORBIT-F1");
-  await expect(p.locator(".discovery")).toContainText("Autonomous discovery");
+  await expect(
+    p.locator(".discovery").filter({ hasText: "Autonomous discovery" }),
+  ).toBeVisible();
   await shot(p, "education");
   await click(p, "finance");
   await click(p, "Start mission");
@@ -111,7 +113,7 @@ test("judge journey", async ({ page: p }) => {
     ["verify", file, "--key", key],
     { windowsHide: true, stdio: "ignore" },
   );
-  await p.getByText("Hash chain", { exact: false }).click();
+  await p.locator("summary").filter({ hasText: "Hash chain" }).click();
   await shot(p, "receipts");
   await p.locator(".record").last().click();
   await expect(p.locator(".document .result")).toContainText("ORBIT-F1");

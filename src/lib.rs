@@ -11,6 +11,7 @@ pub mod receipts;
 pub mod registry;
 pub mod reputation;
 pub mod scenarios;
+pub mod team;
 pub mod verifier;
 pub mod wire;
 pub mod worker;

@@ -25,7 +25,7 @@ export function displayName(
 }
 
 // Compute balanced orbital geometry purely from the live list of enrolled IDs — zero fixed role-to-ID map.
-function computeLayout(ids: string[]): Record<string, [number, number]> {
+export function computeLayout(ids: string[]): Record<string, [number, number]> {
   const sorted = [...ids].sort();
   const pos: Record<string, [number, number]> = { network: [50, 50] };
   const n = sorted.length;
@@ -79,6 +79,29 @@ export function describe({ kind, detail: d }: EventRow) {
       );
     case "command_rejected":
       return "Command rejected · " + d.reason;
+    case "team_plan":
+      return "Team dependency plan constructed";
+    case "team_composed":
+      return (
+        "Team composed · " +
+        (d.report?.selected?.team_key || "incomplete (" + d.report?.missing_capability + ")")
+      );
+    case "team_recomposed":
+      return (
+        "Team recomposed (" +
+        d.stage +
+        ") · " +
+        (d.report?.selected?.team_key || "waiting")
+      );
+    case "waiting_for_capability":
+      return "Waiting for capability · " + d.missing_capability;
+    case "vacancy_resolved":
+      return (
+        "Vacancy resolved · " +
+        d.capability +
+        " → " +
+        (names[d.recruited] || d.recruited)
+      );
     case "network":
       return (
         who +
@@ -772,6 +795,24 @@ export function Passport({
             </div>
             <p>Public fingerprint</p>
             <code>{p.fingerprint}</code>
+            {m.capability_reputation &&
+              Object.keys(m.capability_reputation).length > 0 && (
+                <>
+                  <h3>Capability reputation</h3>
+                  <div className="pairs">
+                    {Object.entries<Data>(m.capability_reputation).map(
+                      ([cap, st]) => (
+                        <div className="row" key={cap}>
+                          <span>{cap}</span>
+                          <b>
+                            {score(st.score)} ({st.successes}✓ / {st.failures}✗)
+                          </b>
+                        </div>
+                      ),
+                    )}
+                  </div>
+                </>
+              )}
             <h3>Verified work history</h3>
             {history.map((e) => (
               <p key={e.hash}>
