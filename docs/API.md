@@ -1,4 +1,6 @@
-# ENISHI Phase 2 HTTP contract
+# ENISHI offline simulation HTTP contract
+
+Phase 3 dashboard work should use the [live session and worker routes](LIVE.md). The routes below preserve the Phase 1 offline simulation.
 
 Base URL `http://127.0.0.1:8000`. Use JSON with Content-Type application/json for run creation. Use a same-origin development proxy for the future UI. No browser CORS permissions or user login are provided. Only expose this API to a trusted local operator.
 

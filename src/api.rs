@@ -90,6 +90,8 @@ async fn agents(State(app): State<App>, Query(f): Query<Filter>) -> Response {
     Ok(Json(json!(app.find(&id)?.agents().map_err(internal)?)))
 }
 pub fn router() -> Router {
+    let key = Arc::new(SigningKey::from_bytes(&random()));
+    let live = crate::live::router(key.clone());
     Router::new()
         .route("/health", get(health))
         .route("/agents", get(agents))
@@ -100,12 +102,13 @@ pub fn router() -> Router {
         .route("/runs/{id}/receipt", get(receipt))
         .with_state(App {
             runs: Default::default(),
-            key: Arc::new(SigningKey::from_bytes(&random())),
+            key,
         })
+        .merge(live)
 }
 pub async fn serve(port: u16) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
-    tracing::info!(address=%listener.local_addr()?,"ENISHI offline API");
+    tracing::info!(address=%listener.local_addr()?,"ENISHI live and offline API");
     axum::serve(listener, router()).await?;
     Ok(())
 }

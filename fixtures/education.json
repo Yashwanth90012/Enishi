@@ -1,0 +1,18 @@
+{
+  "learner": "Fictional learner K-17",
+  "rubric": [
+    {"id":"Q1","prompt":"1/2 + 1/3","answer":"5/6","skill":"common-denominator","trap":"2/5","diagnosis":"Adds denominators instead of finding equivalent fractions"},
+    {"id":"Q2","prompt":"3(x+2) expanded","answer":"3x+6","skill":"distribution","trap":"3x+2","diagnosis":"Multiplies only the first term inside parentheses"},
+    {"id":"Q3","prompt":"25% of 80","answer":"20","skill":"percent","trap":"25","diagnosis":"Uses the percentage as the amount"}
+  ],
+  "answers":{
+    "standard":[["2/5"],["3x+2"],["20"]],
+    "missing":[["2/5"],[],["20"]],
+    "conflict":[["5/6","2/5"],["3x+2"],["20"]]
+  },
+  "catalog":[
+    {"skill":"common-denominator","resource":"ORBIT-F1","activity":"Build sixths with fraction strips and retry Q1"},
+    {"skill":"distribution","resource":"ORBIT-A2","activity":"Draw an area model for 3(x+2) and retry Q2"},
+    {"skill":"percent","resource":"ORBIT-P3","activity":"Shade one quarter of an 80-cell grid"}
+  ]
+}

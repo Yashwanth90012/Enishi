@@ -23,6 +23,17 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Live HTTP actor. Reads the scoped invitation from stdin.
+    Worker {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        role: String,
+        #[arg(long, default_value_t = 8000)]
+        port: u16,
+        #[arg(long, default_value_t = 200)]
+        delay_ms: u64,
+    },
     Baseline,
     Impersonation,
     FakeReviews,
@@ -103,12 +114,18 @@ async fn demo(opt: Options, live: bool) -> Result<()> {
     }
     Ok(())
 }
-#[tokio::main]
+#[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
     let cli = Cli::parse();
     let no_backup = matches!(cli.command, Command::BadWork { no_backup: true });
     let scenarios = match cli.command {
+        Command::Worker {
+            session,
+            role,
+            port,
+            delay_ms,
+        } => return enishi::worker::run(port, session, role, delay_ms).await,
         Command::Serve { port } => return api::serve(port).await,
         Command::Verify { file, key } => return verify(file, key),
         Command::Baseline => vec![Scenario::Baseline],

@@ -1,0 +1,151 @@
+# Live HTTP runtime and Phase 3 contract
+
+The live runtime uses separate OS processes. The server owns enrollment grants, public profiles, a per-session SQLite ledger, assignments and the receipt authority. Each worker owns its own Ed25519 signing key in memory. The Learning Coach and Finance worker rank available partners locally. The server recomputes that ranking before granting tool access. All reasoning here is deterministic and labeled offline. No model is called.
+
+## Windows judge walkthrough
+
+Use PowerShell 7 from the repository root. Build once, then keep the server running in terminal A.
+
+```powershell
+$env:Path = "$HOME\.cargo\bin;$env:Path"
+cargo build --locked
+.\target\debug\enishi.exe serve --port 8000
+```
+
+In terminal B use the helper to create a fresh sandbox and launch ten separate Rust processes. Worker invitations pass through redirected stdin. The helper prints PIDs, rejected attempts, scores, results and verified receipt paths. It retains the admin token in the current PowerShell session. Avoid printing the session object.
+
+```powershell
+. ./scripts/live.ps1
+Start-EnishiNetwork -Port 8000
+Invoke-EnishiDemo education standard impersonation
+Invoke-EnishiDemo education standard fake-reviews
+Invoke-EnishiDemo finance mismatch
+Invoke-EnishiDemo education missing
+Invoke-EnishiDemo education conflict
+```
+
+In the first run, a rogue key claims the coach ID. The signed but false submission from abacus then competes in the normal workflow. At equal starting scores its ID sorts ahead of analyst. Rejection reduces its score below the discovery floor. A replacement can complete the task. The next run sends two five-star reviews without work receipts. Fraud probes run before ordinary work, so compare immediate before and after values in each network event.
+
+To test availability, inspect events, and cancel, run
+
+```powershell
+$off = Invoke-EnishiControl @{op='switch'; role='analyst'; on=$false}
+$on = Invoke-EnishiControl @{op='switch'; role='analyst'; on=$true}
+Start-Sleep -Seconds 1
+(Invoke-EnishiControl @{op='status'}).agents.analyst
+(Invoke-EnishiControl @{op='events'; from=0}).events | Select-Object index,kind
+$job = Invoke-EnishiControl @{op='start'; workflow=@{domain='education'; case='standard'}}
+$stopped = Invoke-EnishiControl @{op='stop'; run=$job.id}
+$stopped.current
+Stop-EnishiWorkers
+```
+
+For a deliberate safe halt use a **new session** without an honest analyst. The first bad submission must be refused and the leader must find no replacement.
+
+```powershell
+Start-EnishiNetwork -Roles coach,abacus,specialist
+Invoke-EnishiDemo education standard
+Stop-EnishiWorkers
+```
+
+For a clean baseline, launch only honest workers.
+
+```powershell
+Start-EnishiNetwork -Roles coach,analyst,specialist,fin,supply,dock
+Invoke-EnishiDemo education standard
+Invoke-EnishiDemo finance matching
+Stop-EnishiWorkers
+```
+
+Stop the server with Ctrl+C. Stop-EnishiWorkers only terminates children tracked by this helper. An abrupt exit is detected through lease expiry. Keep the server running during the demonstration. A restart drops all in-memory sessions.
+
+## Launching one worker manually
+
+The worker subcommand accepts a role, public session ID, port and optional processing delay (0–3500 ms). It reads a single-use ticket from the first line of stdin. Do not pass secrets in command arguments. Use a fresh session for the example.
+
+```powershell
+$base = 'http://127.0.0.1:8000/live'
+$s = Invoke-RestMethod -Method Post -Uri $base -ContentType application/json -Body '{}'
+$headers = @{Authorization="Bearer $($s.admin)"}
+$control = "$base/$($s.session)/control"
+$inv = Invoke-RestMethod -Method Post -Uri $control -Headers $headers -ContentType application/json -Body '{"op":"invite","role":"coach"}'
+$inv.ticket | .\target\debug\enishi.exe worker --port 8000 --session $s.session --role coach --delay-ms 200
+```
+
+On Linux, with Bash, curl and jq, use one shell to manage workers in the background. The admin header is piped to curl. Keep shell tracing off.
+
+```bash
+cargo build --locked
+./target/debug/enishi serve --port 8000 &
+server=$!
+base=http://127.0.0.1:8000/live
+until curl -fsS http://127.0.0.1:8000/health >/dev/null; do sleep 0.2; done
+session=$(curl -fsS -H 'Content-Type: application/json' -d '{}' "$base")
+sid=$(jq -r .session <<<"$session")
+control() {
+  jq -r '"Authorization: Bearer " + .admin' <<<"$session" |
+    curl -fsS -H @- -H 'Content-Type: application/json' -d "$1" "$base/$sid/control"
+}
+workers=()
+for role in coach analyst specialist fin supply dock abacus rogue fan1 fan2; do
+  grant=$(control "$(jq -nc --arg role "$role" '{op:"invite",role:$role}')")
+  jq -r .ticket <<<"$grant" | ./target/debug/enishi worker --port 8000 --session "$sid" --role "$role" &
+  workers+=("$!")
+done
+sleep 2
+control '{"op":"status"}' | jq '.agents | map_values(.profile.available)'
+job=$(control '{"op":"start","workflow":{"domain":"education","case":"standard"},"probe":"impersonation"}')
+while [[ $(control '{"op":"status"}' | jq -r .current.state) == running ]]; do sleep 0.5; done
+mkdir -p receipts
+control "$(jq -c '{op:"receipt",run:.id}' <<<"$job")" > receipts/linux-live.json
+./target/debug/enishi verify receipts/linux-live.json --key "$(jq -r .authority <<<"$session")"
+kill "${workers[@]}" "$server"
+```
+
+## Phase 3 operator API
+
+Use a same-origin development proxy to 127.0.0.1. All live routes use POST and JSON. Successful responses are 200. Domain errors are 403 with an error string. Body size violations return 413, timed-out handlers return 408 and malformed JSON may return plain text. Use no-store and keep bearer credentials out of logs, URLs, receipt data and browser storage.
+
+| Endpoint | Authorization | Contract |
+|---|---|---|
+| /live | None | Send `{}`. Returns session (public ID), admin (secret) and authority (public hex signing key). |
+| /live/{session}/control | Bearer admin | Send one operator command below. |
+| /live/{session}/enroll | Bearer ticket | Signed enrollment Message. Returns a worker-specific secret token. |
+| /live/{session}/message | Bearer worker token | Signed heartbeat, disconnect, discovery, review, evidence or final result. |
+
+Each control request uses a JSON object with an op. No user-provided owner, arbitrary permission, key override or model configuration is accepted.
+
+| Example body | Response and dashboard behavior |
+|---|---|
+| `{"op":"invite","role":"analyst"}` | Returns ticket. A local launcher must start the OS process. A browser cannot spawn a worker. |
+| `{"op":"status"}` | mode, reasoning, agents keyed by role, current and cursor. Each member has profile, enabled and reputation. |
+| `{"op":"events","from":0}` | Returns next and up to 64 ordered events. Advance from=next, not the status cursor. |
+| `{"op":"switch","role":"analyst","on":false}` | Revokes availability immediately. Setting true permits the next signed heartbeat to restore ONLINE. |
+| `{"op":"start","workflow":{"domain":"education","case":"standard"},"probe":"impersonation"}` | Returns id. Omit probe or choose impersonation or fake-reviews. Bad work is a real competing worker, not a response flag. |
+| `{"op":"stop","run":"RUN_ID"}` | Returns status with current.state cancelled. Only the active ID is valid. |
+| `{"op":"receipt","run":"RUN_ID"}` | Terminal summary, events and signature. Save original JSON and pin authority separately. |
+
+Poll status and events every 500 ms. current is null initially, then contains id, workflow, state and awaiting for running work. Completed, halted and cancelled runs expose result. A completed abstention is a valid verified outcome. Render untrusted text as plain text. Phase 1 endpoints are separate and described in [API.md](API.md).
+
+### Event and worker contracts
+
+Session events contain index, previous, kind, detail and hash. Registration includes the signed profile. ONLINE and OFFLINE include role and reason. Started includes run ID and initial roster. Assignment records the tool and worker. Discovery lists candidate scores, rejection reasons and choice. Network records the actual signed message, authenticated transport role, response, target and immediate scores. Treat header.sender as a claim. Verification contains accepted, task, agent, before and after. Recovery identifies the excluded worker. Terminal records state and result. A receipt chains only the run segment starting at index zero.
+
+| Role | Scope |
+|---|---|
+| coach, fin | Discovery and result for their own domain |
+| analyst, specialist | Assessment and curriculum respectively |
+| supply, dock | Purchase orders and receipts respectively |
+| abacus | Enrolled test worker with assessment and PO access. Deliberately falsifies returned data. |
+| rogue | No evidence permissions. Uses its own key to claim the workflow leader. |
+| fan1, fan2 | Signed reviews only. No scoring authority. |
+
+Workers use the Phase 1 Message header, payload and signature encoding. Enrollment signs the exact server-defined profile, with role as sender and network as recipient. Enrollment, heartbeat and disconnect use the session ID as header.run. Heartbeats sign null, returning online and a nullable job with run, task, action, recipient and input. Workers sign their answer with that job's run, recipient and action. The server enforces assigned actor, permissions, freshness, nonce uniqueness and task. It independently recomputes discovery and evidence. No task result is accepted after cancellation.
+
+## Operational boundaries
+
+- One active workflow per sandbox, 24 archived runs, 16 concurrent sandbox slots. A session lasts at most one hour or 60,000 authorized requests. Ten workers polling every 350 ms can exhaust this sooner. The message event limit is 2,048. The maximum live request body is 16 KiB.
+- Single-use invitations expire after 120 seconds and cannot override the test owner, capabilities or permissions. A worker credential cannot act as admin. Use a fresh session to replace an exited process with a new key. Disabling access leaves the process polling without work. Enabling access cannot resurrect a dead process.
+- Heartbeat lease 5 seconds, assignment deadline 15 seconds, client timeout 4 seconds, server handler timeout 5 seconds. Deadlines are evaluated on the next authenticated request. Timeouts halt safely. Verified bad work permits one retry excluding the failed worker.
+- The server, registry, verifier, fixed fictional fixtures and pinned receipt authority are trusted. A worker private key never goes to the server. HTTP is local plaintext. Do not publish this service. Open session creation and finite in-memory capacity assume a trusted machine.
+- Education uses deterministic exact-answer scoring and approved misconception mappings from [education.json](../fixtures/education.json). Missing or conflicting responses abstain. Finance retains the original integer-cent verifier. There are no real records, financial operations or live model calls.

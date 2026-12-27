@@ -1,0 +1,642 @@
+use crate::{
+    Invalid, Result, discovery,
+    identity::*,
+    receipts::{Event, Receipt},
+    registry::Profile,
+    reputation::Ledger,
+    workflow::Workflow,
+};
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use ed25519_dalek::SigningKey;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+pub fn profile(role: &str, key: String) -> Result<Profile> {
+    let (name, skills): (&str, &[&str]) = match role {
+        "coach" => ("Learning Coach", &["education"]),
+        "analyst" => ("Assessment Analyst", &["assessment"]),
+        "specialist" => ("Curriculum Specialist", &["curriculum"]),
+        "fin" => ("Finance Agent", &["finance"]),
+        "supply" => ("Procurement Agent", &["po"]),
+        "dock" => ("Receiving Agent", &["receipt"]),
+        "abacus" => ("Trial Analyst", &["assessment", "po"]),
+        "rogue" => ("Untrusted visitor", &[]),
+        "fan1" | "fan2" => ("Test reviewer", &["review"]),
+        _ => return Err(Invalid("unknown role")),
+    };
+    let permissions = match role {
+        "coach" | "fin" => vec!["discover".into(), "result".into()],
+        "fan1" | "fan2" => vec!["review".into()],
+        _ => skills.iter().map(|s| format!("read:{s}")).collect(),
+    };
+    Ok(Profile {
+        id: role.into(),
+        name: name.into(),
+        owner: format!("test-{role}"),
+        fingerprint: hash(&key),
+        public_key: key,
+        capabilities: skills.iter().map(|s| s.to_string()).collect(),
+        permissions,
+        available: false,
+    })
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub run: String,
+    pub action: String,
+    pub task: String,
+    pub recipient: String,
+    pub input: Value,
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
+enum Control {
+    Invite {
+        role: String,
+    },
+    Switch {
+        role: String,
+        on: bool,
+    },
+    Start {
+        workflow: Workflow,
+        #[serde(default)]
+        probe: Option<String>,
+    },
+    Stop {
+        run: String,
+    },
+    Status,
+    Events {
+        #[serde(default)]
+        from: usize,
+    },
+    Receipt {
+        run: String,
+    },
+}
+struct Member {
+    p: Profile,
+    token: String,
+    last: Instant,
+    enabled: bool,
+}
+struct Active {
+    id: String,
+    workflow: Workflow,
+    start: usize,
+    step: usize,
+    excluded: BTreeSet<String>,
+    evidence: Value,
+    jobs: BTreeMap<String, Job>,
+    deadline: Instant,
+    initial: Value,
+}
+struct Session {
+    sid: String,
+    admin: String,
+    born: Instant,
+    tickets: HashMap<String, (String, Instant)>,
+    members: BTreeMap<String, Member>,
+    db: Ledger,
+    log: Vec<Event>,
+    active: Option<Active>,
+    last: Value,
+    archive: BTreeMap<String, Receipt>,
+    key: Arc<SigningKey>,
+    budget: u32,
+}
+impl Session {
+    fn event(&mut self, kind: &str, data: Value) {
+        Event::append(&mut self.log, kind, data)
+    }
+    fn snapshot(&self) -> Result<Value> {
+        let mut map = json!({});
+        for (id, m) in &self.members {
+            map[id] = json!({"profile":m.p,"enabled":m.enabled,"reputation":self.db.get(id)?});
+        }
+        Ok(map)
+    }
+    fn connect(&mut self, role: &str, on: bool, reason: &str) {
+        let m = self.members.get_mut(role).unwrap();
+        if m.p.available != on {
+            m.p.available = on;
+            self.event(
+                if on { "ONLINE" } else { "OFFLINE" },
+                json!({"role":role,"reason":reason}),
+            );
+        }
+    }
+    fn tick(&mut self) -> Result<()> {
+        let stale: Vec<_> = self
+            .members
+            .iter()
+            .filter(|(_, m)| m.p.available && m.last.elapsed() > Duration::from_secs(5))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale {
+            self.connect(&id, false, "heartbeat timeout")
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| Instant::now() > a.deadline)
+        {
+            self.finish("halted", json!({"reason":"assignment timeout"}))?;
+        }
+        Ok(())
+    }
+    fn status(&self) -> Result<Value> {
+        let current = match &self.active {
+            None => self.last.clone(),
+            Some(a) => {
+                json!({"id":a.id,"workflow":a.workflow,"state":"running","awaiting":a.jobs.keys().collect::<Vec<_>>()})
+            }
+        };
+        Ok(
+            json!({"mode":"live-http","reasoning":"offline","agents":self.snapshot()?,"current":current,"cursor":self.log.len()}),
+        )
+    }
+    fn control(&mut self, c: Control) -> Result<Value> {
+        match c {
+            Control::Status => self.status(),
+            Control::Events { from } => {
+                let from = from.min(self.log.len());
+                let next = (from + 64).min(self.log.len());
+                Ok(json!({"next":next,"events":self.log[from..next]}))
+            }
+            Control::Invite { role } => {
+                profile(&role, String::new())?;
+                if self.members.contains_key(&role) || self.active.is_some() {
+                    return Err(Invalid("role occupied or run active"));
+                }
+                let ticket = id();
+                self.tickets.retain(|_, (r, _)| r != &role);
+                self.tickets.insert(ticket.clone(), (role, Instant::now()));
+                Ok(json!({"ticket":ticket}))
+            }
+            Control::Switch { role, on } => {
+                let member = self
+                    .members
+                    .get_mut(&role)
+                    .ok_or(Invalid("unknown member"))?;
+                member.enabled = on;
+                if !on {
+                    self.connect(&role, false, "operator revoked access")
+                }
+                self.status()
+            }
+            Control::Start { workflow, probe } => self.start(workflow, probe),
+            Control::Stop { run } => {
+                if self.active.as_ref().is_none_or(|a| a.id != run) {
+                    return Err(Invalid("inactive run"));
+                }
+                self.finish(
+                    "cancelled",
+                    json!({"reason":"operator revoked authorization"}),
+                )?;
+                self.status()
+            }
+            Control::Receipt { run } => Ok(json!(
+                self.archive
+                    .get(&run)
+                    .ok_or(Invalid("receipt unavailable"))?
+            )),
+        }
+    }
+    fn enroll(&mut self, token: &str, m: Message) -> Result<Value> {
+        let (role, created) = self
+            .tickets
+            .get(token)
+            .ok_or(Invalid("invalid invitation"))?
+            .clone();
+        let key = m.payload["public_key"]
+            .as_str()
+            .ok_or(Invalid("missing key"))?;
+        let p = profile(&role, key.into())?;
+        if created.elapsed() > Duration::from_secs(120)
+            || self.active.is_some()
+            || self.members.contains_key(&role)
+            || self
+                .members
+                .values()
+                .any(|w| w.p.public_key.eq_ignore_ascii_case(key))
+            || m.header.sender != role
+            || m.header.recipient != "network"
+            || m.header.action != "enroll"
+            || m.payload != json!(p)
+        {
+            return Err(Invalid("invitation scope mismatch"));
+        }
+        m.authenticate(key, &self.sid)?;
+        self.tickets.remove(token);
+        let token = id();
+        self.event("registration", json!({"profile":p,"message":m}));
+        self.members.insert(
+            role,
+            Member {
+                p,
+                token: token.clone(),
+                enabled: true,
+                last: Instant::now(),
+            },
+        );
+        Ok(json!({"token":token}))
+    }
+    fn start(&mut self, w: Workflow, probe: Option<String>) -> Result<Value> {
+        w.validate()?;
+        if self.active.is_some() || self.archive.len() >= 24 {
+            return Err(Invalid("busy or run limit reached"));
+        }
+        let leader = w.leader();
+        let actors: &[&str] = match probe.as_deref() {
+            None => &[],
+            Some("impersonation") => &["rogue"],
+            Some("fake-reviews") => &["fan1", "fan2"],
+            _ => return Err(Invalid("invalid probe")),
+        };
+        for role in actors.iter().copied().chain([leader]) {
+            if !self.members.get(role).is_some_and(|m| m.p.available) {
+                return Err(Invalid("required worker offline"));
+            }
+        }
+        let run = id();
+        let initial = self.snapshot()?;
+        let start = self.log.len();
+        self.event(
+            "started",
+            json!({"id":run,"workflow":w,"probe":probe,"agents":initial}),
+        );
+        let mut jobs = BTreeMap::new();
+        for role in actors {
+            jobs.insert(
+                role.to_string(),
+                Job {
+                    run: run.clone(),
+                    task: "probe".into(),
+                    action: if *role == "rogue" { "result" } else { "review" }.into(),
+                    recipient: leader.into(),
+                    input: Value::Null,
+                },
+            );
+        }
+        self.active = Some(Active {
+            id: run.clone(),
+            workflow: w,
+            start,
+            step: 0,
+            excluded: BTreeSet::new(),
+            evidence: json!({}),
+            jobs,
+            deadline: deadline(),
+            initial,
+        });
+        if actors.is_empty() {
+            self.advance()?
+        }
+        Ok(json!({"id":run}))
+    }
+    fn finish(&mut self, state: &str, result: Value) -> Result<()> {
+        let a = self.active.take().ok_or(Invalid("inactive run"))?;
+        self.event("terminal", json!({"state":state,"result":result}));
+        self.last = json!({"id":a.id,"workflow":a.workflow,"state":state,"result":result});
+        let mut summary = self.last.clone();
+        summary["runtime"] = json!("live-http");
+        summary["reasoning"] = json!("offline");
+        summary["session"] = json!(self.sid);
+        summary["initial"] = a.initial;
+        summary["agents"] = self.snapshot()?;
+        summary["sources"] = a.workflow.sources();
+        let mut events = vec![];
+        for e in &self.log[a.start..] {
+            Event::append(&mut events, &e.kind, e.detail.clone())
+        }
+        self.archive
+            .insert(a.id, Receipt::issue(&self.key, summary, events));
+        Ok(())
+    }
+    fn roster(&self) -> Result<Vec<(Profile, f64)>> {
+        self.members
+            .values()
+            .map(|m| Ok((m.p.clone(), self.db.get(&m.p.id)?.score)))
+            .collect()
+    }
+    fn schedule(&mut self, actor: &str, job: Job) {
+        self.event(
+            "assignment",
+            json!({"run":job.run,"actor":actor,"task":job.task,"action":job.action}),
+        );
+        let a = self.active.as_mut().unwrap();
+        a.deadline = deadline();
+        a.jobs.clear();
+        a.jobs.insert(actor.into(), job);
+    }
+    fn advance(&mut self) -> Result<()> {
+        let a = self.active.as_ref().unwrap();
+        let leader = a.workflow.leader();
+        let job = if a.step >= 2 || a.evidence["assessment"].get("abstain").is_some() {
+            Job {
+                run: a.id.clone(),
+                task: "result".into(),
+                action: "result".into(),
+                recipient: "network".into(),
+                input: a.workflow.input("result", &a.evidence),
+            }
+        } else {
+            Job {
+                run: a.id.clone(),
+                task: a.workflow.tasks()[a.step].into(),
+                action: "discover".into(),
+                recipient: "network".into(),
+                input: json!({"candidates":self.roster()?,"excluded":a.excluded}),
+            }
+        };
+        self.schedule(leader, job);
+        Ok(())
+    }
+    fn message(&mut self, token: &str, m: Message) -> Result<Value> {
+        let actor = self
+            .members
+            .iter()
+            .find(|(_, member)| member.token == token)
+            .map(|(role, _)| role.clone())
+            .ok_or(Invalid("worker authorization required"))?;
+        let h = &m.header;
+        let member = &self.members[&actor];
+        if matches!(h.action.as_str(), "heartbeat" | "disconnect") {
+            if actor != h.sender || h.recipient != "network" || !m.payload.is_null() {
+                return Err(Invalid("invalid heartbeat"));
+            }
+            m.authenticate(&member.p.public_key, &self.sid)?;
+            self.db.consume(&actor, &h.nonce)?;
+            let online = member.enabled && h.action == "heartbeat";
+            self.members.get_mut(&actor).unwrap().last = Instant::now();
+            let reason = if h.action == "disconnect" {
+                "signed disconnect"
+            } else {
+                "signed heartbeat"
+            };
+            self.connect(&actor, online, reason);
+            let job = self
+                .active
+                .as_ref()
+                .and_then(|a| a.jobs.get(&actor))
+                .filter(|_| online);
+            return Ok(json!({"online":online,"job":job}));
+        }
+        let a = self
+            .active
+            .as_ref()
+            .filter(|a| a.id == h.run)
+            .ok_or(Invalid("inactive run"))?;
+        if !member.enabled || !member.p.available {
+            return Err(Invalid("worker offline"));
+        }
+        let job = a.jobs.get(&actor).cloned();
+        let target = if job.as_ref().is_some_and(|j| j.task == "probe") {
+            a.workflow.leader()
+        } else {
+            &actor
+        };
+        let before = self.db.get(target)?;
+        let result = self.check_message(&actor, &m, job.as_ref());
+        let response = match &result {
+            Ok(NextStep::Retry) => "evidence failed verification",
+            Ok(_) => "accepted",
+            Err(Invalid(s)) => s,
+            Err(_) => "storage failure",
+        };
+        let probe = job.as_ref().is_some_and(|j| j.task == "probe");
+        let entry = json!({"actor":actor,"target":target,"message":m,"response":response,"before":before,"after":self.db.get(target)?});
+        self.event("network", entry);
+        if probe
+            && matches!(
+                result,
+                Err(Invalid(
+                    "invalid authentication" | "no verified assignment receipt"
+                ))
+            )
+        {
+            let a = self.active.as_mut().unwrap();
+            a.jobs.remove(&actor);
+            if a.jobs.is_empty() {
+                self.advance()?
+            }
+        }
+        if let Ok(next) = &result {
+            match next {
+                NextStep::Discover(selected) => {
+                    if let Some(worker) = selected {
+                        let a = self.active.as_ref().unwrap();
+                        let task = a.workflow.tasks()[a.step];
+                        self.schedule(
+                            worker,
+                            Job {
+                                run: a.id.clone(),
+                                task: task.into(),
+                                action: format!("read:{task}"),
+                                recipient: a.workflow.leader().into(),
+                                input: a.workflow.input(task, &a.evidence),
+                            },
+                        );
+                    } else {
+                        self.finish("halted", json!({"reason":"no eligible partner"}))?
+                    }
+                }
+                NextStep::Done => self.finish("completed", m.payload.clone())?,
+                NextStep::Continue => self.advance()?,
+                NextStep::Retry => {
+                    self.event(
+                        "recovery",
+                        json!({"excluded":actor,"reason":"failed verification"}),
+                    );
+                    let a = self.active.as_mut().unwrap();
+                    a.excluded.insert(actor);
+                    if a.excluded.len() >= 2 || h.action == "result" {
+                        self.finish("halted", json!({"reason":"no further retry"}))?
+                    } else {
+                        self.advance()?
+                    }
+                    return Err(Invalid("evidence failed verification"));
+                }
+            }
+        }
+        result.map(|_| json!({"accepted":true}))
+    }
+    fn check_message(&mut self, actor: &str, m: &Message, job: Option<&Job>) -> Result<NextStep> {
+        let h = &m.header;
+        let sender = &self
+            .members
+            .get(&h.sender)
+            .ok_or(Invalid("unknown identity"))?
+            .p;
+        let a = self.active.as_mut().unwrap();
+        m.authenticate(&sender.public_key, &a.id)?;
+        if actor != h.sender || !sender.available || !sender.permissions.contains(&h.action) {
+            return Err(Invalid("permission denied"));
+        }
+        self.db.consume(actor, &h.nonce)?;
+        let job = job.ok_or(Invalid("no assignment"))?;
+        if job.action != h.action || job.recipient != h.recipient {
+            return Err(Invalid("wrong assignment"));
+        }
+        if h.action == "review" {
+            return Err(Invalid("no verified assignment receipt"));
+        }
+        if h.action == "discover" {
+            let excluded = a.excluded.clone();
+            let (selected, reason) = discovery::rank(&self.roster()?, &job.task, &excluded);
+            if m.payload != reason {
+                self.advance()?;
+                return Err(Invalid("stale or invalid discovery"));
+            }
+            self.event("discovery", reason);
+            return Ok(NextStep::Discover(selected));
+        }
+        let valid = a.workflow.valid(&job.task, &m.payload);
+        let transition = self
+            .db
+            .record(actor, &format!("{}/{}", a.id, job.task), valid)?;
+        let next = if !valid {
+            NextStep::Retry
+        } else if job.task == "result" {
+            NextStep::Done
+        } else {
+            a.evidence[&job.task] = m.payload.clone();
+            a.step += 1;
+            NextStep::Continue
+        };
+        self.event("verification", json!(transition));
+        Ok(next)
+    }
+}
+enum NextStep {
+    Discover(Option<String>),
+    Continue,
+    Done,
+    Retry,
+}
+fn deadline() -> Instant {
+    Instant::now() + Duration::from_secs(15)
+}
+#[derive(Clone)]
+struct Hub {
+    sessions: Arc<Mutex<HashMap<String, Arc<Mutex<Session>>>>>,
+    key: Arc<SigningKey>,
+}
+type Reply = std::result::Result<Json<Value>, (StatusCode, Json<Value>)>;
+fn deny(reason: &str) -> (StatusCode, Json<Value>) {
+    (StatusCode::FORBIDDEN, Json(json!({"error":reason})))
+}
+async fn create(State(h): State<Hub>, Json(_): Json<Empty>) -> Reply {
+    let mut sessions = h.sessions.lock().unwrap();
+    sessions.retain(|_, s| s.lock().unwrap().born.elapsed() < Duration::from_secs(3600));
+    if sessions.len() >= 16 {
+        return Err(deny("session capacity reached"));
+    }
+    let sid = id();
+    let admin = id();
+    let session = Session {
+        sid: sid.clone(),
+        admin: admin.clone(),
+        db: Ledger::new().map_err(|_| deny("storage unavailable"))?,
+        born: Instant::now(),
+        tickets: HashMap::new(),
+        members: BTreeMap::new(),
+        log: vec![],
+        active: None,
+        last: Value::Null,
+        archive: BTreeMap::new(),
+        key: h.key.clone(),
+        budget: 60000,
+    };
+    sessions.insert(sid.clone(), Arc::new(Mutex::new(session)));
+    Ok(Json(
+        json!({"session":sid,"admin":admin,"authority":hex::encode(h.key.verifying_key().as_bytes())}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Empty {}
+async fn route(
+    State(h): State<Hub>,
+    Path((sid, op)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(data): Json<Value>,
+) -> Reply {
+    let token = headers
+        .get("authorization")
+        .and_then(|s| s.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .ok_or(deny("unauthorized"))?;
+    let session = h
+        .sessions
+        .lock()
+        .unwrap()
+        .get(&sid)
+        .cloned()
+        .ok_or(deny("unauthorized"))?;
+    let mut s = session.lock().unwrap();
+    if s.born.elapsed() > Duration::from_secs(3600) || s.budget == 0 {
+        return Err(deny("session expired"));
+    }
+    let authorized = match op.as_str() {
+        "control" => token == s.admin,
+        "enroll" => s.tickets.contains_key(token),
+        "message" => s.members.values().any(|m| m.token == token),
+        _ => false,
+    };
+    if !authorized {
+        return Err(deny("unauthorized"));
+    }
+    s.budget -= 1;
+    s.tick().map_err(|_| deny("storage failure"))?;
+    let bad = || deny("invalid request");
+    let outcome = match op.as_str() {
+        "control" => s.control(serde_json::from_value(data).map_err(|_| bad())?),
+        "enroll" => s.enroll(token, serde_json::from_value(data).map_err(|_| bad())?),
+        _ => {
+            let msg: Message = serde_json::from_value(data).map_err(|_| bad())?;
+            if s.log.len() >= 2048 && msg.header.action != "disconnect" {
+                return Err(deny("event limit reached"));
+            }
+            s.message(token, msg)
+        }
+    };
+    outcome.map(Json).map_err(|e| match e {
+        Invalid(msg) => deny(msg),
+        _ => deny("internal error"),
+    })
+}
+async fn limit(req: axum::extract::Request, next: Next) -> Response {
+    let mut r = tokio::time::timeout(Duration::from_secs(5), next.run(req))
+        .await
+        .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response());
+    r.headers_mut()
+        .insert("cache-control", "no-store".parse().unwrap());
+    r
+}
+pub fn router(key: Arc<SigningKey>) -> Router {
+    Router::new()
+        .route("/live", post(create))
+        .route("/live/{sid}/{op}", post(route))
+        .layer(DefaultBodyLimit::max(16384))
+        .layer(middleware::from_fn(limit))
+        .with_state(Hub {
+            sessions: Default::default(),
+            key,
+        })
+}

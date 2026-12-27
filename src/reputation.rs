@@ -8,7 +8,7 @@ pub struct Stats {
     pub score: f64,
 }
 impl Stats {
-    fn new(s: u32, f: u32) -> Self {
+    pub(crate) fn new(s: u32, f: u32) -> Self {
         Self {
             successes: s,
             failures: f,

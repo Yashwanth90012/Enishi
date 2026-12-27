@@ -2,7 +2,7 @@ use crate::{Invalid, Result, identity::*, scenarios::*};
 use ed25519_dalek::SigningKey;
 use serde::Serialize;
 use std::collections::BTreeMap;
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
 pub struct Profile {
     pub id: String,
     pub name: String,

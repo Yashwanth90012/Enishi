@@ -7,10 +7,22 @@ pub fn select(
     task: &str,
     excluded: &BTreeSet<String>,
 ) -> Result<(Option<String>, Value)> {
+    let candidates = reg
+        .profiles
+        .values()
+        .map(|p| Ok((p.clone(), ledger.get(&p.id)?.score)))
+        .collect::<Result<Vec<_>>>()?;
+    Ok(rank(&candidates, task, excluded))
+}
+pub fn rank(
+    candidates: &[(crate::registry::Profile, f64)],
+    task: &str,
+    excluded: &BTreeSet<String>,
+) -> (Option<String>, Value) {
     let mut best: Option<(String, f64)> = None;
     let mut rows = vec![];
-    for p in reg.profiles.values() {
-        let score = ledger.get(&p.id)?.score;
+    for (p, score) in candidates {
+        let score = *score;
         let reason = if excluded.contains(&p.id) {
             "failed verification; excluded"
         } else if !p.capabilities.iter().any(|x| x == task) {
@@ -39,8 +51,8 @@ pub fn select(
             })
         }
     }
-    Ok((
+    (
         winner.clone(),
         json!({"task":task,"selected":winner,"rule":"highest score >= 40, then ascending enrollment ID","candidates":rows}),
-    ))
+    )
 }

@@ -38,6 +38,109 @@ pub struct Receipt {
     pub signature: String,
 }
 impl Receipt {
+    fn verify_live(&self) -> Result<()> {
+        use crate::{reputation::Stats, workflow::Workflow};
+        use std::collections::BTreeSet;
+        let summary = &self.summary;
+        let w: Workflow = serde_json::from_value(summary["workflow"].clone())?;
+        w.validate()?;
+        let mut agents = summary["initial"].clone();
+        if w.sources() != summary["sources"]
+            || self.events.first().is_none_or(|e| {
+                e.kind != "started"
+                    || e.detail["agents"] != agents
+                    || e.detail["id"] != summary["id"]
+            })
+        {
+            return Err(Invalid("invalid live sources or enrollment"));
+        }
+        let mut prev = "genesis";
+        let mut seen = BTreeSet::new();
+        let mut credited = BTreeSet::new();
+        let mut result = None;
+        for (i, e) in self.events.iter().enumerate() {
+            if e.index != i || e.previous != prev || hash(&(i, prev, &e.kind, &e.detail)) != e.hash
+            {
+                return Err(Invalid("broken chain"));
+            }
+            prev = &e.hash;
+            if e.kind != "network" {
+                continue;
+            }
+            let d = &e.detail;
+            let msg: Message = serde_json::from_value(d["message"].clone())?;
+            let h = &msg.header;
+            if d["response"] == "unknown identity" && agents.get(&h.sender).is_none() {
+                continue;
+            }
+            let key = agents[&h.sender]["profile"]["public_key"]
+                .as_str()
+                .ok_or(Invalid("unknown signer"))?;
+            let response = &d["response"];
+            if response == "invalid authentication" {
+                if check(key, h, &msg.signature).is_ok() {
+                    return Err(Invalid("misclassified forgery"));
+                }
+                continue;
+            }
+            if response != "accepted"
+                && response != "evidence failed verification"
+                && response != "no verified assignment receipt"
+            {
+                continue;
+            }
+            check(key, h, &msg.signature)?;
+            if h.run != summary["id"]
+                || h.sender != d["actor"]
+                || hash(&msg.payload) != h.payload_hash
+                || !seen.insert((h.sender.clone(), h.nonce.clone()))
+            {
+                return Err(Invalid("live signature scope"));
+            }
+            if h.action == "discover" || h.action == "review" {
+                continue;
+            }
+            let task = h.action.strip_prefix("read:").unwrap_or("result");
+            let valid = w.valid(task, &msg.payload);
+            let before = &agents[&h.sender]["reputation"];
+            let s = before["successes"]
+                .as_u64()
+                .ok_or(Invalid("missing successes"))? as u32;
+            let f = before["failures"]
+                .as_u64()
+                .ok_or(Invalid("missing failures"))? as u32;
+            let after = Stats::new(s + u32::from(valid), f + u32::from(!valid));
+            let expected = json!({"agent":h.sender,"task":format!("{}/{}",h.run,task),"accepted":valid,"before":before,"after":after});
+            if !credited.insert((h.sender.clone(), task.to_string()))
+                || valid != (response == "accepted")
+                || i == 0
+                || self.events[i - 1].kind != "verification"
+                || self.events[i - 1].detail != expected
+                || d["before"] != *before
+                || d["after"] != json!(after)
+            {
+                return Err(Invalid("incorrect live verification"));
+            }
+            agents[&h.sender]["reputation"] = json!(after);
+            if valid && task == "result" {
+                result = Some(msg.payload)
+            }
+        }
+        for (id, member) in agents.as_object().ok_or(Invalid("invalid agents"))? {
+            if summary["agents"][id]["reputation"] != member["reputation"] {
+                return Err(Invalid("incorrect final score"));
+            }
+        }
+        if (summary["state"] == "completed" && result.as_ref() != Some(&summary["result"]))
+            || self.events.last().is_none_or(|e| {
+                e.kind != "terminal"
+                    || e.detail != json!({"state":summary["state"],"result":summary["result"]})
+            })
+        {
+            return Err(Invalid("invalid live result"));
+        }
+        Ok(())
+    }
     pub fn issue(key: &SigningKey, summary: Value, events: Vec<Event>) -> Self {
         let signature = sign(key, &("enishi/v1", &summary, &events));
         Self {
@@ -52,6 +155,9 @@ impl Receipt {
             &("enishi/v1", &self.summary, &self.events),
             &self.signature,
         )?;
+        if self.summary["runtime"] == "live-http" {
+            return self.verify_live();
+        }
         let opt: Options = serde_json::from_value(self.summary["options"].clone())?;
         if self.summary["sources"] != agents::hashes(opt.case) {
             return Err(Invalid("fixture mismatch"));

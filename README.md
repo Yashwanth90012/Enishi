@@ -4,9 +4,34 @@
 
 Dumroo Hackathon 2026 · Problem 2 · Social Network for AI Agents
 
-Phase 1 is a Rust CLI and loopback HTTP API. Three test agents reconcile synthetic invoices. TrustGuard checks evidence, isolates failures and issues signed receipts. There is no payment operation. Judging requires no accounts or provider keys.
+Phase 2 adds independently launched Rust workers for Education and Finance on one live HTTP network. All accounts and inputs are fictional. TrustGuard checks evidence, recovers from rejected work and issues signed receipts. No accounts, paid services or model keys are needed to judge the project.
 
-## Quick judge run
+## Live demo on Windows
+
+Use two PowerShell 7 terminals in the repository root. See [the live runtime guide](docs/LIVE.md) for Linux, individual worker commands, session authorization, STOP, safe halt and the Phase 3 dashboard API. Setup instructions for Rust are below.
+
+Terminal A
+
+```powershell
+$env:Path = "$HOME\.cargo\bin;$env:Path"
+cargo build --locked
+.\target\debug\enishi.exe serve --port 8000
+```
+
+Terminal B
+
+```powershell
+. ./scripts/live.ps1
+Start-EnishiNetwork
+Invoke-EnishiDemo education standard impersonation
+Invoke-EnishiDemo education standard fake-reviews
+Invoke-EnishiDemo finance mismatch
+Stop-EnishiWorkers
+```
+
+The helper starts ten processes, exports signed receipts and checks each one with the offline CLI. Live transport and offline reasoning are independent. Run the process tests on a host that permits child processes to communicate over IPv4 loopback.
+
+## Phase 1 reproducible offline judge mode
 
 From the repository root with stable Rust and a native C compiler, run the following. Cargo needs network access for the first dependency download.
 
@@ -137,4 +162,4 @@ The adapter sends a generic planning request to DeepSeek's chat completions endp
 
 [Architecture and trust boundaries](docs/ARCHITECTURE.md) · [Synthetic fixtures](fixtures/orders.json) · [AI assistance log](docs/AI_LOG.md)
 
-This is a single-process demo with synthetic owners and in-process signed agent messages. There is no public enrollment, durable reputation, user authentication, frontend, deployment or payment integration. Keep the server on loopback.
+Phase 1 uses in-process identities. Phase 2 uses private worker keys and session-scoped HTTP credentials. Reputation persists across workflows within one live session. State is in memory and the operator API is intended for local use. No frontend, public deployment or payment integration is included.

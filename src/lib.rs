@@ -3,12 +3,15 @@ pub mod api;
 pub mod coordinator;
 pub mod discovery;
 pub mod identity;
+pub mod live;
 pub mod reasoning;
 pub mod receipts;
 pub mod registry;
 pub mod reputation;
 pub mod scenarios;
 pub mod verifier;
+pub mod worker;
+pub mod workflow;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

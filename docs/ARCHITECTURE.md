@@ -1,4 +1,18 @@
-# ENISHI Phase 1 architecture
+# ENISHI architecture
+
+## Phase 2 live runtime
+
+The [live protocol](LIVE.md) is mounted alongside the original routes. Each worker process generates a key and submits its signed public profile. The server retains public keys, checks one-use grants and issues only role-scoped work. The server signing key is separate from worker keys.
+
+The session mutex protects job ownership, run state, SQLite commits and event recording. Role and task scopes are checked under this lock. A run identifier prefixes each scored task in the shared session ledger. The server accepts one workflow at a time. STOP freezes the active run under the same lock. Presence events can continue independently.
+
+The leader signs a discovery decision based on a roster snapshot. The server reranks current candidates and asks for a new decision if the roster changed. Verified outputs pass into the next assignment. A first rejected evidence submission schedules rediscovery excluding the failed worker. A second failure, absent partner or job timeout halts. The verifier uses the immutable rubric and catalog independently of the worker's solution code. Finance uses the original fixture verifier.
+
+Each live receipt contains a signed initial roster, source hashes, verified changes and final state. The CLI checks the signature against the pinned server key, verifies the event chain and signed submissions, and recomputes scored outcomes and final scores starting from the attested initial snapshot. The authority remains trusted for prior history, enrollment, timing and completeness. Keep the pin separate. A compromise of both the receipt and its pin defeats local verification.
+
+## Phase 1 offline simulator
+
+The following sections describe the original in-process mode only.
 
 ## Execution
 
