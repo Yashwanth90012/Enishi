@@ -1,11 +1,11 @@
-use crate::{Result, coordinator::Run, identity::random, reasoning::Offline, scenarios::Options};
+use crate::passport::Passport;
+use crate::{Result, coordinator::Run, reasoning::Offline, scenarios::Options};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::StatusCode,
     routing::{get, post},
 };
-use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -15,7 +15,7 @@ use std::{
 #[derive(Clone)]
 struct App {
     runs: Arc<Mutex<HashMap<String, Run>>>,
-    key: Arc<SigningKey>,
+    key: Arc<Passport>,
 }
 type Response = std::result::Result<Json<Value>, (StatusCode, Json<Value>)>;
 fn error(status: StatusCode, msg: &str) -> (StatusCode, Json<Value>) {
@@ -35,9 +35,7 @@ impl App {
     }
 }
 async fn health(State(app): State<App>) -> Json<Value> {
-    Json(
-        json!({"status":"ok","mode":"offline","authority":hex::encode(app.key.verifying_key().as_bytes())}),
-    )
+    Json(json!({"status":"ok","mode":"offline","authority":app.key.public().to_owned()}))
 }
 async fn start(
     State(app): State<App>,
@@ -90,7 +88,7 @@ async fn agents(State(app): State<App>, Query(f): Query<Filter>) -> Response {
     Ok(Json(json!(app.find(&id)?.agents().map_err(internal)?)))
 }
 pub fn router() -> Router {
-    let key = Arc::new(SigningKey::from_bytes(&random()));
+    let key = Arc::new(Passport::generate());
     let live = crate::live::router(key.clone());
     Router::new()
         .route("/health", get(health))

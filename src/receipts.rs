@@ -1,7 +1,8 @@
+use crate::passport::Passport;
+use crate::passport::{MESSAGE, Proof, RECEIPT, verify};
 use crate::{
     Invalid, Result, agents, identity::*, reputation::Ledger, scenarios::Options, verifier,
 };
-use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -35,7 +36,7 @@ impl Event {
 pub struct Receipt {
     pub summary: Value,
     pub events: Vec<Event>,
-    pub signature: String,
+    pub signature: Proof,
 }
 impl Receipt {
     fn verify_live(&self) -> Result<()> {
@@ -78,7 +79,7 @@ impl Receipt {
                 .ok_or(Invalid("unknown signer"))?;
             let response = &d["response"];
             if response == "invalid authentication" {
-                if check(key, h, &msg.signature).is_ok() {
+                if verify(key, MESSAGE, h, &msg.signature).is_ok() {
                     return Err(Invalid("misclassified forgery"));
                 }
                 continue;
@@ -89,7 +90,7 @@ impl Receipt {
             {
                 continue;
             }
-            check(key, h, &msg.signature)?;
+            verify(key, MESSAGE, h, &msg.signature)?;
             if h.run != summary["id"]
                 || h.sender != d["actor"]
                 || hash(&msg.payload) != h.payload_hash
@@ -141,8 +142,8 @@ impl Receipt {
         }
         Ok(())
     }
-    pub fn issue(key: &SigningKey, summary: Value, events: Vec<Event>) -> Self {
-        let signature = sign(key, &("enishi/v1", &summary, &events));
+    pub fn issue(key: &Passport, summary: Value, events: Vec<Event>) -> Self {
+        let signature = key.sign(RECEIPT, &(&summary, &events));
         Self {
             summary,
             events,
@@ -150,9 +151,10 @@ impl Receipt {
         }
     }
     pub fn verify(&self, pinned: &str) -> Result<()> {
-        check(
+        verify(
             pinned,
-            &("enishi/v1", &self.summary, &self.events),
+            RECEIPT,
+            &(&self.summary, &self.events),
             &self.signature,
         )?;
         if self.summary["runtime"] == "live-http" {
@@ -194,7 +196,7 @@ impl Receipt {
             }
             // A forged attempt belongs in the log only as an authentication rejection.
             // Historical messages may have expired since the online check.
-            let authentic = check(key, h, &m.signature).is_ok();
+            let authentic = verify(key, MESSAGE, h, &m.signature).is_ok();
             if authentic == (response == "invalid authentication") {
                 return Err(Invalid("signature outcome inconsistent"));
             }

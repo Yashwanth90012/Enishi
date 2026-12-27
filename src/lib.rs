@@ -4,12 +4,14 @@ pub mod coordinator;
 pub mod discovery;
 pub mod identity;
 pub mod live;
+pub mod passport;
 pub mod reasoning;
 pub mod receipts;
 pub mod registry;
 pub mod reputation;
 pub mod scenarios;
 pub mod verifier;
+pub mod wire;
 pub mod worker;
 pub mod workflow;
 

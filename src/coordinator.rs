@@ -1,3 +1,4 @@
+use crate::passport::Passport;
 use crate::{
     Error, Invalid, Result, agents, discovery,
     identity::*,
@@ -8,7 +9,6 @@ use crate::{
     scenarios::{Options, Scenario},
     verifier,
 };
-use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -172,7 +172,7 @@ impl Core {
         let worker = selected.ok_or(Invalid("no eligible replacement or partner"))?;
         if task == "po" && self.opt.scenario == Scenario::Impersonation {
             let forged = Message::new(
-                &SigningKey::from_bytes(&random()),
+                &Passport::generate(),
                 &worker,
                 "fin",
                 &self.id,
@@ -298,7 +298,7 @@ impl Run {
     pub fn agents(&self) -> Result<Vec<Value>> {
         self.lock().profiles()
     }
-    pub fn export(&self, key: &SigningKey) -> Result<Receipt> {
+    pub fn export(&self, key: &Passport) -> Result<Receipt> {
         let c = self.lock();
         if c.state == "running" {
             return Err(Invalid("still running"));

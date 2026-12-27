@@ -1,5 +1,5 @@
+use crate::passport::{self, MESSAGE, Passport, Proof};
 use crate::{Invalid, Result};
-use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -22,17 +22,6 @@ pub fn now() -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
-pub fn sign(key: &SigningKey, data: &impl Serialize) -> String {
-    hex::encode(key.sign(&serde_json::to_vec(data).unwrap()).to_bytes())
-}
-pub fn check(key: &str, data: &impl Serialize, sig: &str) -> Result<()> {
-    let bad = || Invalid("invalid authentication");
-    let raw = hex::decode(key).map_err(|_| bad())?;
-    let key = VerifyingKey::from_bytes(&raw.try_into().map_err(|_| bad())?).map_err(|_| bad())?;
-    let sig = Signature::from_slice(&hex::decode(sig).map_err(|_| bad())?).map_err(|_| bad())?;
-    key.verify_strict(&serde_json::to_vec(data)?, &sig)
-        .map_err(|_| bad())
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Header {
@@ -49,11 +38,11 @@ pub struct Header {
 pub struct Message {
     pub header: Header,
     pub payload: Value,
-    pub signature: String,
+    pub signature: Proof,
 }
 impl Message {
     pub fn new(
-        key: &SigningKey,
+        key: &Passport,
         sender: &str,
         recipient: &str,
         run: &str,
@@ -70,15 +59,24 @@ impl Message {
             payload_hash: hash(&payload),
         };
         Self {
-            signature: sign(key, &header),
+            signature: key.sign(MESSAGE, &header),
             header,
             payload,
         }
     }
     pub fn authenticate(&self, key: &str, run: &str) -> Result<()> {
-        check(key, &self.header, &self.signature)?;
+        passport::verify(key, MESSAGE, &self.header, &self.signature)?;
         if self.header.payload_hash != hash(&self.payload) {
             return Err(Invalid("payload modified"));
+        }
+        if self.header.nonce.len() != 32
+            || !self
+                .header
+                .nonce
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
+            return Err(Invalid("invalid nonce"));
         }
         if self.header.run != run || self.header.expires <= now() {
             return Err(Invalid("expired or wrong run"));
@@ -89,11 +87,11 @@ impl Message {
 
 #[test]
 fn valid_signature_cannot_override_expiry() {
-    let key = SigningKey::from_bytes(&random());
-    let public = hex::encode(key.verifying_key().as_bytes());
+    let key = Passport::generate();
+    let public = key.public().to_owned();
     let mut message = Message::new(&key, "a", "b", "demo", "request", Value::Null);
     message.header.expires = now();
-    message.signature = sign(&key, &message.header);
+    message.signature = key.sign(MESSAGE, &message.header);
     assert!(matches!(
         message.authenticate(&public, "demo"),
         Err(Invalid("expired or wrong run"))

@@ -1,9 +1,5 @@
-use ed25519_dalek::SigningKey;
-use enishi::{
-    identity::{Message, random},
-    live::profile,
-    receipts::Receipt,
-};
+use enishi::passport::Passport;
+use enishi::{identity::Message, live::profile, receipts::Receipt};
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::{
@@ -354,8 +350,8 @@ async fn enrollment_isolation_and_replay() {
     );
     let invitation = s.cmd(json!({"op":"invite","role":"analyst"})).await;
     let ticket = invitation["ticket"].as_str().unwrap();
-    let key = SigningKey::from_bytes(&random());
-    let pk = hex::encode(key.verifying_key().as_bytes());
+    let key = Passport::generate();
+    let pk = key.public().to_owned();
     let p = profile("analyst", pk).unwrap();
     let sign = |action: &str, payload: Value| {
         json!(Message::new(
@@ -372,6 +368,20 @@ async fn enrollment_isolation_and_replay() {
         403
     );
     let enroll = sign("enroll", json!(p));
+    let other_key = Passport::generate();
+    let substitute = profile("analyst", other_key.public().into()).unwrap();
+    assert_eq!(
+        s.post("enroll", ticket, sign("enroll", json!(substitute)))
+            .await
+            .0,
+        403
+    );
+    let mut stripped = enroll.clone();
+    stripped["signature"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ml_dsa_65");
+    assert_eq!(s.post("enroll", ticket, stripped).await.0, 403);
     assert_eq!(other.post("enroll", ticket, enroll.clone()).await.0, 403);
     let (status, reply) = s.post("enroll", ticket, enroll.clone()).await;
     assert_eq!(status, 200);
@@ -382,6 +392,21 @@ async fn enrollment_isolation_and_replay() {
         403
     );
     let hb = sign("heartbeat", Value::Null);
+    let mut downgraded = hb.clone();
+    downgraded["signature"]["policy"] = json!("ed25519");
+    assert_eq!(s.post("message", token, downgraded).await.0, 403);
+    let wrong = Message::new(
+        &other_key,
+        "analyst",
+        "network",
+        &s.sid,
+        "heartbeat",
+        Value::Null,
+    );
+    assert_eq!(s.post("message", token, json!(wrong)).await.0, 403);
+    let mut swapped = hb.clone();
+    swapped["signature"]["ml_dsa_65"] = json!(wrong.signature.ml_dsa_65);
+    assert_eq!(s.post("message", token, swapped).await.0, 403);
     assert_eq!(other.post("message", token, hb.clone()).await.0, 403);
     assert_eq!(s.post("message", token, hb.clone()).await.0, 200);
     assert_eq!(s.post("message", token, hb).await.0, 403);

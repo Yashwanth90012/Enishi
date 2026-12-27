@@ -1,4 +1,4 @@
-use ed25519_dalek::SigningKey;
+use enishi::passport::Passport;
 use enishi::{
     coordinator::Run,
     identity::random,
@@ -114,11 +114,18 @@ async fn isolated() {
 #[tokio::test]
 async fn verify_and_tamper() {
     let r = run(Options::demo(BadWork)).await;
-    let k = SigningKey::from_bytes(&random());
-    let pin = hex::encode(k.verifying_key().as_bytes());
+    let k = Passport::generate();
+    let pin = k.public().to_owned();
     let original = r.export(&k).unwrap();
     let mut x: Receipt = serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
     x.verify(&pin).unwrap();
+    let foreign = r.export(&Passport::generate()).unwrap();
+    let mut hybrid = x.clone();
+    hybrid.signature.ml_dsa_65 = foreign.signature.ml_dsa_65;
+    assert!(hybrid.verify(&pin).is_err());
+    hybrid = x.clone();
+    hybrid.signature.ed25519 = foreign.signature.ed25519;
+    assert!(hybrid.verify(&pin).is_err());
     assert!(x.verify(&hex::encode(random::<32>())).is_err());
     x.summary["result"]["decision"] = json!("match");
     assert!(x.verify(&pin).is_err());

@@ -1,5 +1,5 @@
+use crate::passport::Passport;
 use crate::{Invalid, Result, identity::*, scenarios::*};
-use ed25519_dalek::SigningKey;
 use serde::Serialize;
 use std::collections::BTreeMap;
 #[derive(Clone, Debug, Serialize, serde::Deserialize)]
@@ -15,7 +15,7 @@ pub struct Profile {
 }
 pub struct Registry {
     pub profiles: BTreeMap<String, Profile>,
-    keys: BTreeMap<String, SigningKey>,
+    keys: BTreeMap<String, Passport>,
 }
 impl Registry {
     pub fn new(opt: Options) -> Self {
@@ -55,8 +55,8 @@ impl Registry {
         r
     }
     fn add(&mut self, id: &str, name: &str, skill: &str, perms: &[&str], available: bool) {
-        let key = SigningKey::from_bytes(&random());
-        let public_key = hex::encode(key.verifying_key().as_bytes());
+        let key = Passport::generate();
+        let public_key = key.public().to_owned();
         self.profiles.insert(
             id.into(),
             Profile {

@@ -1,3 +1,4 @@
+use crate::passport::Passport;
 use crate::{
     Invalid, Result, discovery,
     identity::*,
@@ -14,7 +15,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use ed25519_dalek::SigningKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -116,7 +116,7 @@ struct Session {
     active: Option<Active>,
     last: Value,
     archive: BTreeMap<String, Receipt>,
-    key: Arc<SigningKey>,
+    key: Arc<Passport>,
     budget: u32,
 }
 impl Session {
@@ -233,7 +233,7 @@ impl Session {
             || self
                 .members
                 .values()
-                .any(|w| w.p.public_key.eq_ignore_ascii_case(key))
+                .any(|w| crate::passport::overlaps(&w.p.public_key, key))
             || m.header.sender != role
             || m.header.recipient != "network"
             || m.header.action != "enroll"
@@ -535,7 +535,7 @@ fn deadline() -> Instant {
 #[derive(Clone)]
 struct Hub {
     sessions: Arc<Mutex<HashMap<String, Arc<Mutex<Session>>>>>,
-    key: Arc<SigningKey>,
+    key: Arc<Passport>,
 }
 type Reply = std::result::Result<Json<Value>, (StatusCode, Json<Value>)>;
 fn deny(reason: &str) -> (StatusCode, Json<Value>) {
@@ -565,7 +565,7 @@ async fn create(State(h): State<Hub>, Json(_): Json<Empty>) -> Reply {
     };
     sessions.insert(sid.clone(), Arc::new(Mutex::new(session)));
     Ok(Json(
-        json!({"session":sid,"admin":admin,"authority":hex::encode(h.key.verifying_key().as_bytes())}),
+        json!({"session":sid,"admin":admin,"authority":h.key.public().to_owned()}),
     ))
 }
 #[derive(Deserialize)]
@@ -575,7 +575,7 @@ async fn route(
     State(h): State<Hub>,
     Path((sid, op)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(data): Json<Value>,
+    Json(crate::wire::Unique(data)): Json<crate::wire::Unique>,
 ) -> Reply {
     let token = headers
         .get("authorization")
@@ -629,7 +629,7 @@ async fn limit(req: axum::extract::Request, next: Next) -> Response {
         .insert("cache-control", "no-store".parse().unwrap());
     r
 }
-pub fn router(key: Arc<SigningKey>) -> Router {
+pub fn router(key: Arc<Passport>) -> Router {
     Router::new()
         .route("/live", post(create))
         .route("/live/{sid}/{op}", post(route))

@@ -1,17 +1,17 @@
+use crate::passport::Passport;
 use crate::{
     Invalid, Result, discovery,
     identity::*,
     live::{Job, profile},
     workflow,
 };
-use ed25519_dalek::SigningKey;
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::time::Duration;
 struct Actor {
     role: String,
     sid: String,
-    key: SigningKey,
+    key: Passport,
     client: Client,
     base: String,
 }
@@ -71,8 +71,8 @@ pub async fn run(port: u16, sid: String, role: String, delay: u64) -> Result<()>
     if sid.len() != 32 || !sid.bytes().all(|c| c.is_ascii_hexdigit()) || delay > 3500 {
         return Err(Invalid("invalid session or delay"));
     }
-    let key = SigningKey::from_bytes(&random());
-    let p = profile(&role, hex::encode(key.verifying_key().as_bytes()))?;
+    let key = Passport::generate();
+    let p = profile(&role, key.public().to_owned())?;
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()

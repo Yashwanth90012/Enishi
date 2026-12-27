@@ -1,9 +1,8 @@
 use clap::{Parser, Subcommand};
-use ed25519_dalek::SigningKey;
+use enishi::passport::Passport;
 use enishi::{
     Invalid, Result, api,
     coordinator::Run,
-    identity::random,
     reasoning::{DeepSeek, Offline},
     receipts::Receipt,
     scenarios::{Case, Options, Scenario},
@@ -53,7 +52,8 @@ enum Command {
     },
 }
 fn verify(file: PathBuf, key: Option<String>) -> Result<()> {
-    let r: Receipt = serde_json::from_slice(&fs::read(file)?)?;
+    let enishi::wire::Unique(value) = serde_json::from_slice(&fs::read(file)?)?;
+    let r: Receipt = serde_json::from_value(value)?;
     let id = r.summary["id"].as_str().ok_or(Invalid("invalid run ID"))?;
     if id.len() != 32 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(Invalid("invalid run ID"));
@@ -62,7 +62,11 @@ fn verify(file: PathBuf, key: Option<String>) -> Result<()> {
         Some(k) => k,
         None => fs::read_to_string(format!(".enishi/{id}.pub"))?,
     };
-    r.verify(pin.trim())?;
+    let pin = pin
+        .strip_suffix("\r\n")
+        .or_else(|| pin.strip_suffix('\n'))
+        .unwrap_or(&pin);
+    r.verify(pin)?;
     println!(
         "Verified {id}, {} events, {}",
         r.events.len(),
@@ -77,9 +81,9 @@ async fn demo(opt: Options, live: bool) -> Result<()> {
     } else {
         run.execute(&Offline, Duration::ZERO).await
     }
-    let key = SigningKey::from_bytes(&random());
+    let key = Passport::generate();
     let receipt = run.export(&key)?;
-    let pin = hex::encode(key.verifying_key().as_bytes());
+    let pin = key.public().to_owned();
     receipt.verify(&pin)?;
     let s = &receipt.summary;
     println!("\n{:?} / {:?} / {}", opt.scenario, opt.case, s["mode"]);
@@ -106,7 +110,7 @@ async fn demo(opt: Options, live: bool) -> Result<()> {
     let path = format!("receipts/{id}.json");
     fs::File::create_new(&path)?.write_all(&serde_json::to_vec_pretty(&receipt)?)?;
     println!(
-        "{} {}\nReceipt {path}\nPublic key {pin}",
+        "{} {}\nReceipt {path}\nQuantum Trust Passport · Ed25519 + ML-DSA-65 · pin .enishi/{id}.pub",
         s["state"], s["result"]
     );
     if s["state"] != "completed" {
