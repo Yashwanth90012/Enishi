@@ -189,7 +189,7 @@ Send STOP promptly or omit it and wait for completion. The API adds 500 ms betwe
 
 ## Reasoning modes
 
-Offline is the default even when a provider key exists. The server only runs offline. The optional CLI flag `--approve-deepseek` authorizes one potentially billable request per scenario, including four for `all`. Only use it with explicit approval. Set `DEEPSEEK_API_KEY` and `DEEPSEEK_MODEL` in the process environment using your secret manager. No .env file is read. See [.env.example](.env.example).
+Offline is the default even when a provider key exists. The live observatory also supports an opt-in, server-gated **LIVE AI** mode using Groq's OpenAI-compatible API (`ENISHI_LLM_BASE_URL=https://api.groq.com/openai/v1`, `ENISHI_LLM_MODEL=openai/gpt-oss-120b`, `ENISHI_LLM_API_KEY`, `ENISHI_ENABLE_HOSTED_AI=1`, optional `ENISHI_AI_DEMO_TOKEN`) with strict per-session/global call budgets, concurrency limits, structured JSON schemas, and independent server verification of every claim, ID, score, and calculation. API keys stay strictly server-side (never in worker args, frontend code, logs, or receipts). See [docs/LIVE.md](docs/LIVE.md) and [docs/AI_LOG.md](docs/AI_LOG.md) for the verified 9-call Groq validation and free-tier quota limits. For the legacy CLI flag `--approve-deepseek`, set `DEEPSEEK_API_KEY` and `DEEPSEEK_MODEL` in the process environment. No `.env` file is read. See [.env.example](.env.example).
 
 The adapter sends a generic planning request to DeepSeek's chat completions endpoint. Only a closed JSON object containing a valid first task and a short explanation is accepted. Both documents are still required. A failed request or invalid plan halts the run. Live inference was not exercised during development.
 

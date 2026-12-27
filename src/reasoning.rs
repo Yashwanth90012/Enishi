@@ -1,7 +1,11 @@
 use crate::{Invalid, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{future::Future, time::Duration};
+use std::{
+    future::Future,
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
+};
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -24,23 +28,43 @@ impl Plan {
     }
     pub fn parse(s: &str) -> Result<Self> {
         let p: Self = serde_json::from_str(s).map_err(|_| Invalid("invalid reasoning JSON"))?;
-        if p.explanation.trim().is_empty()
-            || p.explanation.len() > 300
-            || p.explanation.chars().any(char::is_control)
-        {
-            return Err(Invalid("invalid explanation"));
-        }
+        check_text(&p.explanation, 300, "invalid explanation")?;
         Ok(p)
     }
 }
+
 #[derive(Clone, Debug, Serialize)]
 pub struct ReasoningStatus {
     pub mode: &'static str,
     pub provider_configured: bool,
+    pub provider_name: Option<String>,
     pub hosted_ai_enabled: bool,
     pub model: Option<String>,
+    pub demo_token_required: bool,
     pub calls_used: u32,
     pub calls_budget: u32,
+    pub global_used: u32,
+    pub global_budget: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct AiCallMeta {
+    pub actor: String,
+    pub stage: String,
+    pub provider: String,
+    pub model: String,
+    pub latency_ms: u64,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub verified: bool,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProviderCallOutput<T> {
+    pub value: T,
+    pub meta: AiCallMeta,
 }
 
 #[derive(Clone, Debug)]
@@ -48,12 +72,28 @@ pub struct ProviderConfig {
     api_key: String,
     pub model: String,
     pub base_url: String,
+    pub provider_name: String,
     pub hosted_enabled: bool,
     pub budget_per_session: u32,
+    pub global_budget: u32,
+    pub max_concurrent: usize,
+    pub timeout_secs: u64,
+    demo_token: Option<String>,
+}
+
+struct StructuredReq<'a> {
+    actor: &'a str,
+    stage: &'a str,
+    system: &'a str,
+    user: &'a str,
+    schema_name: &'a str,
+    schema: Value,
+    max_tokens: u32,
 }
 
 impl ProviderConfig {
-    /// Reads optional server-side LLM configuration. Never falls back to paid calls automatically.
+    /// Reads optional server-side OpenAI-compatible provider config.
+    /// Never reads `.env` files, never exposes credentials, never enables paid calls automatically.
     pub fn from_env() -> Option<Self> {
         let api_key = std::env::var("ENISHI_LLM_API_KEY")
             .or_else(|_| std::env::var("DEEPSEEK_API_KEY"))
@@ -67,118 +107,491 @@ impl ProviderConfig {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "https://api.deepseek.com".into());
-        if !base_url.starts_with("https://") {
+        let base_url = base_url.trim().trim_end_matches('/').to_string();
+        if !base_url.starts_with("https://") || base_url.contains('@') || base_url.contains(' ') {
             return None;
         }
+        let provider_name = infer_provider_name(&base_url);
         let hosted_enabled = std::env::var("ENISHI_ENABLE_HOSTED_AI").as_deref() == Ok("1");
         let budget_per_session = std::env::var("ENISHI_AI_BUDGET_PER_SESSION")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
-            .map(|n| n.min(12))
-            .unwrap_or(if hosted_enabled { 6 } else { 0 });
+            .map(|n| n.min(8))
+            .unwrap_or(if hosted_enabled { 8 } else { 0 });
+        let global_budget = std::env::var("ENISHI_AI_GLOBAL_BUDGET")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .map(|n| n.min(100))
+            .unwrap_or(if hosted_enabled { 24 } else { 0 });
+        let max_concurrent = std::env::var("ENISHI_AI_MAX_CONCURRENT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .map(|n| n.clamp(1, 4))
+            .unwrap_or(2);
+        let timeout_secs = std::env::var("ENISHI_AI_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|n| n.clamp(3, 25))
+            .unwrap_or(15);
+        let demo_token = std::env::var("ENISHI_AI_DEMO_TOKEN")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
         Some(Self {
             api_key,
             model,
-            base_url: base_url.trim_end_matches('/').to_string(),
+            base_url,
+            provider_name,
             hosted_enabled,
             budget_per_session,
+            global_budget,
+            max_concurrent,
+            timeout_secs,
+            demo_token,
         })
     }
-    pub fn status(calls_used: u32) -> ReasoningStatus {
-        match Self::from_env() {
-            Some(cfg) if cfg.hosted_enabled && cfg.budget_per_session > 0 => ReasoningStatus {
-                mode: "offline",
+
+    /// Loopback test constructor for mock-provider error handling tests (no external calls).
+    pub fn loopback_mock(base_url: String, model: String, timeout_secs: u64) -> Result<Self> {
+        let trimmed = base_url.trim().trim_end_matches('/').to_string();
+        if !trimmed.starts_with("http://127.0.0.1:") {
+            return Err(Invalid("mock URL must use loopback"));
+        }
+        Ok(Self {
+            api_key: "mock-test-key".into(),
+            model,
+            base_url: trimmed,
+            provider_name: "MockProvider".into(),
+            hosted_enabled: true,
+            budget_per_session: 8,
+            global_budget: 24,
+            max_concurrent: 2,
+            timeout_secs: timeout_secs.clamp(1, 10),
+            demo_token: None,
+        })
+    }
+
+    pub fn requires_demo_token(&self) -> bool {
+        self.demo_token.is_some()
+    }
+
+    pub fn verify_demo_token(&self, supplied: Option<&str>) -> bool {
+        match &self.demo_token {
+            None => true,
+            Some(expected) => {
+                let Some(got) = supplied else { return false };
+                if got.len() != expected.len() {
+                    return false;
+                }
+                got.bytes()
+                    .zip(expected.bytes())
+                    .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                    == 0
+            }
+        }
+    }
+
+    pub fn endpoint(&self) -> String {
+        format!("{}/chat/completions", self.base_url)
+    }
+
+    pub fn is_groq_or_gpt_oss(&self) -> bool {
+        self.base_url.contains("api.groq.com") || self.model.contains("gpt-oss")
+    }
+
+    pub fn status_with(
+        cfg: Option<&ProviderConfig>,
+        active_mode: &'static str,
+        calls_used: u32,
+        global_counter: &AtomicU32,
+    ) -> ReasoningStatus {
+        let global_used = global_counter.load(Ordering::Relaxed);
+        match cfg {
+            Some(c) if c.hosted_enabled && c.budget_per_session > 0 && c.global_budget > 0 => {
+                ReasoningStatus {
+                    mode: active_mode,
+                    provider_configured: true,
+                    provider_name: Some(c.provider_name.clone()),
+                    hosted_ai_enabled: true,
+                    model: Some(c.model.clone()),
+                    demo_token_required: c.requires_demo_token(),
+                    calls_used,
+                    calls_budget: c.budget_per_session,
+                    global_used,
+                    global_budget: c.global_budget,
+                }
+            }
+            Some(c) => ReasoningStatus {
+                mode: active_mode,
                 provider_configured: true,
-                hosted_ai_enabled: true,
-                model: Some(cfg.model),
-                calls_used,
-                calls_budget: cfg.budget_per_session,
-            },
-            Some(cfg) => ReasoningStatus {
-                mode: "offline",
-                provider_configured: true,
+                provider_name: Some(c.provider_name.clone()),
                 hosted_ai_enabled: false,
-                model: Some(cfg.model),
+                model: Some(c.model.clone()),
+                demo_token_required: c.requires_demo_token(),
                 calls_used,
                 calls_budget: 0,
+                global_used,
+                global_budget: 0,
             },
             None => ReasoningStatus {
-                mode: "offline",
+                mode: active_mode,
                 provider_configured: false,
+                provider_name: None,
                 hosted_ai_enabled: false,
                 model: None,
+                demo_token_required: false,
                 calls_used: 0,
                 calls_budget: 0,
+                global_used: 0,
+                global_budget: 0,
             },
         }
     }
-    async fn complete_json(&self, system: &str, user: &str, max_tokens: u32) -> Result<String> {
-        let failed = |_: reqwest::Error| Invalid("AI provider request failed");
+
+    async fn complete_structured(&self, req: StructuredReq<'_>) -> Result<(String, AiCallMeta)> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(12))
+            .timeout(Duration::from_secs(self.timeout_secs))
             .build()
-            .map_err(failed)?;
-        let url = format!("{}/chat/completions", self.base_url);
-        let reply: Value = client
-            .post(url)
+            .map_err(|_| Invalid("AI client initialization failed"))?;
+
+        let mut body = json!({
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": req.system},
+                {"role": "user", "content": req.user}
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": req.schema_name,
+                    "strict": true,
+                    "schema": req.schema
+                }
+            }
+        });
+        if self.is_groq_or_gpt_oss() {
+            body["reasoning_effort"] = json!("low");
+            body["max_completion_tokens"] = json!(req.max_tokens.clamp(96, 480));
+        } else {
+            body["max_tokens"] = json!(req.max_tokens.clamp(96, 480));
+            body["response_format"] = json!({"type": "json_object"});
+        }
+
+        let started = Instant::now();
+        let resp = client
+            .post(self.endpoint())
             .bearer_auth(&self.api_key)
-            .json(&json!({
-                "model": self.model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user}
-                ],
-                "response_format": {"type": "json_object"},
-                "max_tokens": max_tokens.clamp(64, 512)
-            }))
+            .json(&body)
             .send()
             .await
-            .map_err(failed)?
-            .error_for_status()
-            .map_err(failed)?
+            .map_err(|e| {
+                if e.is_timeout() {
+                    Invalid("AI provider timed out")
+                } else {
+                    Invalid("AI provider unreachable")
+                }
+            })?;
+        let latency_ms = started.elapsed().as_millis() as u64;
+        let status = resp.status();
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(Invalid("AI rate limit or free quota reached (HTTP 429)"));
+        }
+        if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            return Err(Invalid("AI provider rejected server authorization"));
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(Invalid("Configured AI model unavailable (HTTP 404)"));
+        }
+        if !status.is_success() {
+            return Err(Invalid("AI provider returned an error"));
+        }
+        let reply: Value = resp
             .json()
             .await
-            .map_err(failed)?;
+            .map_err(|_| Invalid("AI provider returned malformed JSON"))?;
         let choice = &reply["choices"][0];
         if choice["finish_reason"] != "stop" {
-            return Err(Invalid("incomplete AI reasoning"));
+            return Err(Invalid("AI response did not complete cleanly"));
         }
-        choice["message"]["content"]
+        let content = choice["message"]["content"]
             .as_str()
-            .map(ToOwned::to_owned)
-            .ok_or(Invalid("missing AI content"))
+            .ok_or(Invalid("AI response missing structured content"))?
+            .to_string();
+        let usage = &reply["usage"];
+        let meta = AiCallMeta {
+            actor: req.actor.into(),
+            stage: req.stage.into(),
+            provider: self.provider_name.clone(),
+            model: self.model.clone(),
+            latency_ms,
+            prompt_tokens: usage["prompt_tokens"].as_u64().unwrap_or(0),
+            completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
+            total_tokens: usage["total_tokens"].as_u64().unwrap_or(0),
+            verified: false,
+            summary: String::new(),
+        };
+        Ok((content, meta))
     }
-    pub async fn coordinate(
+
+    pub async fn coordinate_plan(
         &self,
+        actor: &str,
         domain: &str,
         allowed_tasks: &[&str],
-    ) -> Result<CoordinatorPlan> {
+        context: &str,
+    ) -> Result<ProviderCallOutput<CoordinatorPlan>> {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "first_task": {"type": "string", "enum": allowed_tasks},
+                "rationale": {"type": "string"},
+                "required_capabilities": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": allowed_tasks}
+                }
+            },
+            "required": ["first_task", "rationale", "required_capabilities"],
+            "additionalProperties": false
+        });
         let prompt = format!(
-            "Domain: {domain}. Allowed tasks: {}. Return JSON with exactly first_task and rationale (one short sentence, under 220 chars).",
+            "Domain: {domain}. Tasks: {}. Context: {context}. Pick first_task to start discovery, list required_capabilities, and give a concise one-sentence rationale (max 220 chars).",
             allowed_tasks.join(", ")
         );
-        let raw = self
-            .complete_json(
-                "You are an ENISHI coordinator planning deterministic evidence checks. Output strict JSON only.",
-                &prompt,
-                256,
-            )
+        let (raw, mut meta) = self
+            .complete_structured(StructuredReq {
+                actor,
+                stage: "coordinator-plan",
+                system: "You are an ENISHI coordinator planning multi-agent verification. Return strict JSON only. No chain-of-thought.",
+                user: &prompt,
+                schema_name: "coordinator_plan",
+                schema,
+                max_tokens: 256,
+            })
             .await?;
-        CoordinatorPlan::parse(&raw, allowed_tasks)
+        let value = CoordinatorPlan::parse(&raw, allowed_tasks)?;
+        meta.verified = true;
+        meta.summary = value.rationale.clone();
+        Ok(ProviderCallOutput { value, meta })
     }
-    pub async fn synthesize(&self, domain: &str, verified_summary: &str) -> Result<SynthesisNote> {
+
+    pub async fn analyze_assessment(
+        &self,
+        actor: &str,
+        rubric: &Value,
+        answers: &Value,
+    ) -> Result<ProviderCallOutput<AssessmentAnalysis>> {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "score": {"type": "integer"},
+                "total": {"type": "integer"},
+                "gap_questions": {"type": "array", "items": {"type": "string"}},
+                "rationale": {"type": "string"}
+            },
+            "required": ["score", "total", "gap_questions", "rationale"],
+            "additionalProperties": false
+        });
         let prompt = format!(
-            "Domain: {domain}. Verified evidence (immutable facts): {verified_summary}. Return JSON with exactly plan_summary (under 240 chars) and key_risk (under 180 chars). Do not invent numbers."
+            "Grade the learner answers against the rubric. Rubric: {rubric}. Learner answers: {answers}. Return exact integer score, total, gap_questions (IDs of incorrect questions in rubric order), and a concise one-sentence rationale (max 200 chars)."
         );
-        let raw = self
-            .complete_json(
-                "You summarize already-verified multi-agent evidence concisely. Never alter verified calculations. Output strict JSON only.",
-                &prompt,
-                320,
-            )
+        let (raw, mut meta) = self
+            .complete_structured(StructuredReq {
+                actor,
+                stage: "specialist-assessment",
+                system: "You are an ENISHI assessment specialist. Grade strictly from the supplied rubric and answers. Return JSON only.",
+                user: &prompt,
+                schema_name: "assessment_analysis",
+                schema,
+                max_tokens: 280,
+            })
             .await?;
-        SynthesisNote::parse(&raw)
+        let value = AssessmentAnalysis::parse(&raw)?;
+        meta.summary = value.rationale.clone();
+        Ok(ProviderCallOutput { value, meta })
+    }
+
+    pub async fn select_curriculum(
+        &self,
+        actor: &str,
+        catalog: &Value,
+        gaps: &Value,
+    ) -> Result<ProviderCallOutput<CurriculumSelection>> {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "resource_ids": {"type": "array", "items": {"type": "string"}},
+                "rationale": {"type": "string"}
+            },
+            "required": ["resource_ids", "rationale"],
+            "additionalProperties": false
+        });
+        let prompt = format!(
+            "Approved catalog: {catalog}. Verified learner gaps: {gaps}. Select exactly the approved resource_ids matching each gap skill (in gap order) and give a concise one-sentence rationale (max 200 chars)."
+        );
+        let (raw, mut meta) = self
+            .complete_structured(StructuredReq {
+                actor,
+                stage: "specialist-curriculum",
+                system: "You are an ENISHI curriculum specialist. Use only approved resource IDs matching the verified gap skills. Return JSON only.",
+                user: &prompt,
+                schema_name: "curriculum_selection",
+                schema,
+                max_tokens: 260,
+            })
+            .await?;
+        let value = CurriculumSelection::parse(&raw)?;
+        meta.summary = value.rationale.clone();
+        Ok(ProviderCallOutput { value, meta })
+    }
+
+    pub async fn extract_po(
+        &self,
+        actor: &str,
+        po_doc: &Value,
+    ) -> Result<ProviderCallOutput<PoAnalysis>> {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "order": {"type": "string"},
+                "units": {"type": "integer"},
+                "price_cents": {"type": "integer"},
+                "rationale": {"type": "string"}
+            },
+            "required": ["order", "units", "price_cents", "rationale"],
+            "additionalProperties": false
+        });
+        let prompt = format!(
+            "Purchase order document: {po_doc}. Extract exact order ID, integer units, integer price_cents, and a one-sentence rationale (max 180 chars)."
+        );
+        let (raw, mut meta) = self
+            .complete_structured(StructuredReq {
+                actor,
+                stage: "specialist-po",
+                system: "You are an ENISHI procurement specialist. Extract exact PO fields without rounding or invention. Return JSON only.",
+                user: &prompt,
+                schema_name: "po_analysis",
+                schema,
+                max_tokens: 240,
+            })
+            .await?;
+        let value = PoAnalysis::parse(&raw)?;
+        meta.summary = value.rationale.clone();
+        Ok(ProviderCallOutput { value, meta })
+    }
+
+    pub async fn extract_receipt(
+        &self,
+        actor: &str,
+        receipt_doc: &Value,
+    ) -> Result<ProviderCallOutput<ReceiptAnalysis>> {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "order": {"type": "string"},
+                "delivered_units": {"type": "integer"},
+                "rationale": {"type": "string"}
+            },
+            "required": ["order", "delivered_units", "rationale"],
+            "additionalProperties": false
+        });
+        let prompt = format!(
+            "Receiving report document: {receipt_doc}. Extract exact order ID, integer delivered_units, and a one-sentence rationale (max 180 chars)."
+        );
+        let (raw, mut meta) = self
+            .complete_structured(StructuredReq {
+                actor,
+                stage: "specialist-receipt",
+                system: "You are an ENISHI receiving specialist. Extract exact delivered units from the receiving report only. Return JSON only.",
+                user: &prompt,
+                schema_name: "receipt_analysis",
+                schema,
+                max_tokens: 240,
+            })
+            .await?;
+        let value = ReceiptAnalysis::parse(&raw)?;
+        meta.summary = value.rationale.clone();
+        Ok(ProviderCallOutput { value, meta })
+    }
+
+    pub async fn synthesize_education(
+        &self,
+        actor: &str,
+        verified_assessment: &Value,
+        verified_steps: &Value,
+    ) -> Result<ProviderCallOutput<EducationSynthesis>> {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "priority_gap": {"type": "string"},
+                "recommendation": {"type": "string"},
+                "rationale": {"type": "string"}
+            },
+            "required": ["priority_gap", "recommendation", "rationale"],
+            "additionalProperties": false
+        });
+        let prompt = format!(
+            "Verified assessment (immutable): {verified_assessment}. Verified curriculum steps: {verified_steps}. Set priority_gap to the first gap question ID (or 'none' if no gaps). Write a concise recommendation (max 220 chars) and one-sentence rationale (max 200 chars)."
+        );
+        let (raw, mut meta) = self
+            .complete_structured(StructuredReq {
+                actor,
+                stage: "coordinator-synthesis",
+                system: "You are an ENISHI learning coordinator synthesizing verified evidence only. Do not invent facts or resources. Return JSON only.",
+                user: &prompt,
+                schema_name: "education_synthesis",
+                schema,
+                max_tokens: 280,
+            })
+            .await?;
+        let value = EducationSynthesis::parse(&raw)?;
+        meta.summary = value.recommendation.clone();
+        Ok(ProviderCallOutput { value, meta })
+    }
+
+    pub async fn synthesize_finance(
+        &self,
+        actor: &str,
+        invoice: &Value,
+        verified_po: &Value,
+        verified_receipt: &Value,
+    ) -> Result<ProviderCallOutput<FinanceSynthesis>> {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "decision": {"type": "string", "enum": ["match", "flag", "missing-evidence"]},
+                "discrepancy_cents": {"type": ["integer", "null"]},
+                "rationale": {"type": "string"}
+            },
+            "required": ["decision", "discrepancy_cents", "rationale"],
+            "additionalProperties": false
+        });
+        let prompt = format!(
+            "Invoice: {invoice}. Verified PO: {verified_po}. Verified receipt: {verified_receipt}. Compute exact integer discrepancy_cents = (invoice_units - receipt_units) * price_cents when order matches and both docs exist, choose decision (match/flag/missing-evidence), and give a one-sentence rationale (max 200 chars)."
+        );
+        let (raw, mut meta) = self
+            .complete_structured(StructuredReq {
+                actor,
+                stage: "coordinator-synthesis",
+                system: "You are an ENISHI finance coordinator reconciling invoice, PO, and receiving evidence. Compute exact integer cents. Return JSON only.",
+                user: &prompt,
+                schema_name: "finance_synthesis",
+                schema,
+                max_tokens: 280,
+            })
+            .await?;
+        let value = FinanceSynthesis::parse(&raw)?;
+        meta.summary = value.rationale.clone();
+        Ok(ProviderCallOutput { value, meta })
+    }
+}
+
+fn infer_provider_name(base_url: &str) -> String {
+    if base_url.contains("api.groq.com") {
+        "Groq".into()
+    } else if base_url.contains("api.deepseek.com") {
+        "DeepSeek".into()
+    } else {
+        "OpenAI-compatible".into()
     }
 }
 
@@ -194,6 +607,8 @@ fn check_text(s: &str, max_len: usize, label: &'static str) -> Result<()> {
 pub struct CoordinatorPlan {
     pub first_task: String,
     pub rationale: String,
+    #[serde(default)]
+    pub required_capabilities: Vec<String>,
 }
 impl CoordinatorPlan {
     pub fn parse(s: &str, allowed_tasks: &[&str]) -> Result<Self> {
@@ -201,8 +616,111 @@ impl CoordinatorPlan {
         if !allowed_tasks.contains(&p.first_task.as_str()) {
             return Err(Invalid("disallowed task in AI plan"));
         }
+        for cap in &p.required_capabilities {
+            if !allowed_tasks.contains(&cap.as_str()) {
+                return Err(Invalid("disallowed capability in AI plan"));
+            }
+        }
         check_text(&p.rationale, 260, "invalid coordinator rationale")?;
         Ok(p)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct AssessmentAnalysis {
+    pub score: u64,
+    pub total: u64,
+    pub gap_questions: Vec<String>,
+    pub rationale: String,
+}
+impl AssessmentAnalysis {
+    pub fn parse(s: &str) -> Result<Self> {
+        let a: Self = serde_json::from_str(s).map_err(|_| Invalid("invalid assessment AI JSON"))?;
+        check_text(&a.rationale, 260, "invalid assessment rationale")?;
+        Ok(a)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct CurriculumSelection {
+    pub resource_ids: Vec<String>,
+    pub rationale: String,
+}
+impl CurriculumSelection {
+    pub fn parse(s: &str) -> Result<Self> {
+        let c: Self = serde_json::from_str(s).map_err(|_| Invalid("invalid curriculum AI JSON"))?;
+        check_text(&c.rationale, 260, "invalid curriculum rationale")?;
+        Ok(c)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PoAnalysis {
+    pub order: String,
+    pub units: u64,
+    pub price_cents: u64,
+    pub rationale: String,
+}
+impl PoAnalysis {
+    pub fn parse(s: &str) -> Result<Self> {
+        let p: Self = serde_json::from_str(s).map_err(|_| Invalid("invalid PO AI JSON"))?;
+        check_text(&p.order, 40, "invalid PO order")?;
+        check_text(&p.rationale, 260, "invalid PO rationale")?;
+        Ok(p)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ReceiptAnalysis {
+    pub order: String,
+    pub delivered_units: u64,
+    pub rationale: String,
+}
+impl ReceiptAnalysis {
+    pub fn parse(s: &str) -> Result<Self> {
+        let r: Self = serde_json::from_str(s).map_err(|_| Invalid("invalid receipt AI JSON"))?;
+        check_text(&r.order, 40, "invalid receipt order")?;
+        check_text(&r.rationale, 260, "invalid receipt rationale")?;
+        Ok(r)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct EducationSynthesis {
+    pub priority_gap: String,
+    pub recommendation: String,
+    pub rationale: String,
+}
+impl EducationSynthesis {
+    pub fn parse(s: &str) -> Result<Self> {
+        let e: Self = serde_json::from_str(s).map_err(|_| Invalid("invalid synthesis AI JSON"))?;
+        check_text(&e.priority_gap, 32, "invalid priority_gap")?;
+        check_text(&e.recommendation, 260, "invalid recommendation")?;
+        check_text(&e.rationale, 260, "invalid synthesis rationale")?;
+        Ok(e)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct FinanceSynthesis {
+    pub decision: String,
+    pub discrepancy_cents: Option<i64>,
+    pub rationale: String,
+}
+impl FinanceSynthesis {
+    pub fn parse(s: &str) -> Result<Self> {
+        let f: Self = serde_json::from_str(s).map_err(|_| Invalid("invalid finance AI JSON"))?;
+        if !matches!(f.decision.as_str(), "match" | "flag" | "missing-evidence") {
+            return Err(Invalid("invalid finance decision"));
+        }
+        check_text(&f.rationale, 260, "invalid finance rationale")?;
+        Ok(f)
     }
 }
 
@@ -248,7 +766,10 @@ impl Reasoner for Offline {
         "offline"
     }
     async fn plan(&self) -> Result<Plan> {
-        Ok(Plan{first:First::Po,explanation:"Check ordered price and quantity first, then compare delivered units with the invoice.".into()})
+        Ok(Plan {
+            first: First::Po,
+            explanation: "Check ordered price and quantity first, then compare delivered units with the invoice.".into(),
+        })
     }
 }
 pub struct DeepSeek;

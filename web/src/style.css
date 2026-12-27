@@ -1407,6 +1407,50 @@ dialog code + h3 {
     padding: 16px;
   }
 }
+.modeSeg {
+  margin-top: -10px;
+  margin-bottom: 12px;
+}
+.tokenLabel {
+  display: block;
+  margin: 10px 0;
+}
+.tokenLabel input {
+  width: 100%;
+  margin-top: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--hair);
+  border-radius: 9px;
+  background: var(--ink);
+  color: var(--paper);
+  font: inherit;
+}
+.aiFallback {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #e66d5855;
+  background: #e66d580f;
+  display: grid;
+  gap: 8px;
+}
+.aiResultNote {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+}
+.aiResultNote p {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+.aiTrace .aiList {
+  margin-top: 12px;
+}
+.aiSummary {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--paper);
+}
 .old .packet,
 .old.broken {
   display: none;

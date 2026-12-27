@@ -22,7 +22,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
@@ -158,6 +161,8 @@ enum Control {
         probe: Option<String>,
         #[serde(default)]
         use_ai: bool,
+        #[serde(default)]
+        demo_token: Option<String>,
     },
     Stop {
         run: String,
@@ -191,6 +196,14 @@ struct Active {
     deadline: Instant,
     initial: Value,
     trial: bool,
+    use_ai: bool,
+    task_order: [&'static str; 2],
+    ai_pending: bool,
+    ai_dispatched: bool,
+    ai_plan: Option<Value>,
+    ai_synthesis: Option<Value>,
+    ai_provider: Option<String>,
+    ai_model: Option<String>,
 }
 struct Session {
     sid: String,
@@ -216,6 +229,8 @@ struct Session {
     heartbeat: BTreeMap<String, u64>,
     launches: u32,
     ai_calls_used: u32,
+    ai_cfg: Option<Arc<crate::reasoning::ProviderConfig>>,
+    ai_global_used: Arc<AtomicU32>,
 }
 impl Session {
     fn event(&mut self, kind: &str, data: Value) {
@@ -293,10 +308,22 @@ impl Session {
                 json!({"id":a.id,"workflow":a.workflow,"state":"running","awaiting":a.jobs.keys().collect::<Vec<_>>()})
             }
         };
+        let active_mode: &'static str = if self.active.as_ref().is_some_and(|a| a.use_ai)
+            || self.last["reasoning"].as_str() == Some("live-ai")
+        {
+            "live-ai"
+        } else {
+            "offline"
+        };
         let mut result = json!({
             "mode": "live-http",
-            "reasoning": "offline",
-            "reasoning_status": crate::reasoning::ProviderConfig::status(self.ai_calls_used),
+            "reasoning": active_mode,
+            "reasoning_status": crate::reasoning::ProviderConfig::status_with(
+                self.ai_cfg.as_deref(),
+                active_mode,
+                self.ai_calls_used,
+                &self.ai_global_used,
+            ),
             "agents": self.snapshot()?,
             "current": current,
             "cursor": self.log.len()
@@ -341,7 +368,12 @@ impl Session {
                     roles[role] = json!({"name":p.name,"capabilities":p.capabilities});
                 }
                 Ok(json!({"roles":roles,"policy":crate::passport::POLICY,
-                 "reasoning_status": crate::reasoning::ProviderConfig::status(self.ai_calls_used),
+                 "reasoning_status": crate::reasoning::ProviderConfig::status_with(
+                     self.ai_cfg.as_deref(),
+                     "offline",
+                     self.ai_calls_used,
+                     &self.ai_global_used,
+                 ),
                  "education":serde_json::from_str::<Value>(include_str!("../fixtures/education.json"))?,
                  "finance":serde_json::from_str::<Value>(include_str!("../fixtures/orders.json"))?}))
             }
@@ -438,16 +470,32 @@ impl Session {
                 workflow,
                 probe,
                 use_ai,
+                demo_token,
             } => {
                 if use_ai {
-                    let cfg = crate::reasoning::ProviderConfig::from_env()
+                    let cfg = self
+                        .ai_cfg
+                        .as_deref()
                         .ok_or(Invalid("AI provider not configured"))?;
-                    if !cfg.hosted_enabled || self.ai_calls_used >= cfg.budget_per_session {
-                        return Err(Invalid("Hosted AI disabled or session budget exhausted"));
+                    if !cfg.hosted_enabled {
+                        return Err(Invalid("Hosted AI mode is disabled on this server"));
                     }
-                    self.ai_calls_used += 1;
+                    if !cfg.verify_demo_token(demo_token.as_deref()) {
+                        return Err(Invalid(
+                            "Valid demo authorization token required for LIVE AI",
+                        ));
+                    }
+                    if probe.is_some() {
+                        return Err(Invalid("Attack probes run in offline security mode"));
+                    }
+                    if self.ai_calls_used + 4 > cfg.budget_per_session {
+                        return Err(Invalid("Session AI call budget exhausted"));
+                    }
+                    if self.ai_global_used.load(Ordering::Relaxed) + 4 > cfg.global_budget {
+                        return Err(Invalid("Global AI demo quota exhausted"));
+                    }
                 }
-                self.start(workflow, probe)
+                self.start(workflow, probe, use_ai)
             }
             Control::Stop { run } => {
                 if self.active.as_ref().is_none_or(|a| a.id != run) {
@@ -526,7 +574,7 @@ impl Session {
         );
         Ok(json!({"token":token,"challenges":challenges}))
     }
-    fn start(&mut self, w: Workflow, probe: Option<String>) -> Result<Value> {
+    fn start(&mut self, w: Workflow, probe: Option<String>, use_ai: bool) -> Result<Value> {
         w.validate()?;
         if self.active.is_some() || self.archive.len() >= 24 {
             return Err(Invalid("busy or run limit reached"));
@@ -556,9 +604,23 @@ impl Session {
         let run = id();
         let initial = self.snapshot()?;
         let start = self.log.len();
+        let ai_provider = use_ai
+            .then(|| self.ai_cfg.as_ref().map(|c| c.provider_name.clone()))
+            .flatten();
+        let ai_model = use_ai
+            .then(|| self.ai_cfg.as_ref().map(|c| c.model.clone()))
+            .flatten();
         self.event(
             "started",
-            json!({"id":run,"workflow":w,"probe":probe,"agents":initial}),
+            json!({
+                "id": run,
+                "workflow": w,
+                "probe": probe,
+                "agents": initial,
+                "reasoning": if use_ai { "live-ai" } else { "offline" },
+                "ai_provider": ai_provider,
+                "ai_model": ai_model,
+            }),
         );
         let mut jobs = BTreeMap::new();
         for role in actors {
@@ -573,6 +635,7 @@ impl Session {
                 },
             );
         }
+        let task_order = w.tasks();
         self.active = Some(Active {
             id: run.clone(),
             workflow: w,
@@ -584,19 +647,42 @@ impl Session {
             deadline: deadline(),
             initial,
             trial: probe.as_deref() == Some("bad-work"),
+            use_ai,
+            task_order,
+            ai_pending: use_ai,
+            ai_dispatched: false,
+            ai_plan: None,
+            ai_synthesis: None,
+            ai_provider,
+            ai_model,
         });
-        if actors.is_empty() {
+        if !use_ai && actors.is_empty() {
             self.advance()?
         }
-        Ok(json!({"id":run}))
+        Ok(json!({"id":run,"reasoning":if use_ai{"live-ai"}else{"offline"}}))
     }
     fn finish(&mut self, state: &str, result: Value) -> Result<()> {
         let a = self.active.take().ok_or(Invalid("inactive run"))?;
-        self.event("terminal", json!({"state":state,"result":result}));
-        self.last = json!({"id":a.id,"workflow":a.workflow,"state":state,"result":result});
+        let reasoning_mode = if a.use_ai { "live-ai" } else { "offline" };
+        self.event("terminal", json!({"state": state, "result": result}));
+        self.last = json!({
+            "id": a.id,
+            "workflow": a.workflow,
+            "state": state,
+            "result": result,
+            "reasoning": reasoning_mode,
+        });
+        if a.use_ai {
+            self.last["ai"] = json!({
+                "provider": a.ai_provider,
+                "model": a.ai_model,
+                "plan": a.ai_plan,
+                "synthesis": a.ai_synthesis,
+            });
+        }
         let mut summary = self.last.clone();
         summary["runtime"] = json!("live-http");
-        summary["reasoning"] = json!("offline");
+        summary["reasoning"] = json!(reasoning_mode);
         summary["session"] = json!(self.sid);
         summary["initial"] = a.initial;
         summary["agents"] = self.snapshot()?;
@@ -647,7 +733,7 @@ impl Session {
         } else {
             Job {
                 run: a.id.clone(),
-                task: a.workflow.tasks()[a.step].into(),
+                task: a.task_order[a.step].into(),
                 action: "discover".into(),
                 recipient: "network".into(),
                 input: json!({"candidates":self.roster()?,"excluded":a.excluded}),
@@ -721,6 +807,7 @@ impl Session {
             let job = self
                 .active
                 .as_ref()
+                .filter(|a| !a.ai_pending)
                 .and_then(|a| a.jobs.get(&actor))
                 .filter(|_| online);
             return Ok(json!({"online":online,"job":job}));
@@ -769,7 +856,8 @@ impl Session {
                 NextStep::Discover(selected) => {
                     if let Some(worker) = selected {
                         let a = self.active.as_ref().unwrap();
-                        let task = a.workflow.tasks()[a.step];
+                        let task = a.task_order[a.step];
+                        let use_ai = a.use_ai;
                         self.schedule(
                             worker,
                             Job {
@@ -780,12 +868,24 @@ impl Session {
                                 input: a.workflow.input(task, &a.evidence),
                             },
                         );
+                        if use_ai {
+                            let a = self.active.as_mut().unwrap();
+                            a.ai_pending = true;
+                            a.ai_dispatched = false;
+                        }
                     } else {
                         self.finish("halted", json!({"reason":"no eligible partner"}))?
                     }
                 }
                 NextStep::Done => self.finish("completed", m.payload.clone())?,
-                NextStep::Continue => self.advance()?,
+                NextStep::Continue => {
+                    self.advance()?;
+                    let a = self.active.as_mut().unwrap();
+                    if a.use_ai && a.step >= 2 {
+                        a.ai_pending = true;
+                        a.ai_dispatched = false;
+                    }
+                }
                 NextStep::Retry => {
                     self.event(
                         "recovery",
@@ -868,6 +968,9 @@ struct Hub {
     requests: Arc<Mutex<Rate>>,
     sessions: Arc<Mutex<HashMap<String, Arc<Mutex<Session>>>>>,
     key: Arc<Passport>,
+    ai_cfg: Option<Arc<crate::reasoning::ProviderConfig>>,
+    ai_sem: Arc<Semaphore>,
+    ai_global_used: Arc<AtomicU32>,
 }
 type Reply = std::result::Result<Json<Value>, (StatusCode, Json<Value>)>;
 fn deny(reason: &str) -> (StatusCode, Json<Value>) {
@@ -908,6 +1011,8 @@ async fn create(State(h): State<Hub>, Json(options): Json<Empty>) -> Reply {
         heartbeat: BTreeMap::new(),
         launches: 0,
         ai_calls_used: 0,
+        ai_cfg: h.ai_cfg.clone(),
+        ai_global_used: h.ai_global_used.clone(),
     };
     sessions.insert(sid.clone(), Arc::new(Mutex::new(session)));
     Ok(Json(
@@ -981,10 +1086,395 @@ async fn route(
             s.message(token, msg)
         }
     };
+    let pending_ai = s.take_pending_ai();
+    drop(s);
+    if let (Some(task), Some(cfg)) = (pending_ai, h.ai_cfg.clone()) {
+        spawn_ai_step(
+            session.clone(),
+            cfg,
+            h.ai_sem.clone(),
+            h.ai_global_used.clone(),
+            task,
+        );
+    }
     outcome.map(Json).map_err(|e| match e {
         Invalid(msg) => deny(msg),
         _ => deny("internal error"),
     })
+}
+
+enum PendingAi {
+    Plan {
+        run_id: String,
+        workflow: Workflow,
+        leader: String,
+    },
+    Specialist {
+        run_id: String,
+        actor: String,
+        task: String,
+        input: Value,
+    },
+    Synthesis {
+        run_id: String,
+        leader: String,
+        workflow: Workflow,
+        evidence: Value,
+        input: Value,
+    },
+}
+
+impl Session {
+    fn take_pending_ai(&mut self) -> Option<PendingAi> {
+        let a = self.active.as_mut()?;
+        if !a.use_ai || !a.ai_pending || a.ai_dispatched {
+            return None;
+        }
+        // Only spawn once per pending gate.
+        if a.jobs.is_empty() && a.ai_plan.is_none() && a.step == 0 {
+            a.ai_dispatched = true;
+            return Some(PendingAi::Plan {
+                run_id: a.id.clone(),
+                workflow: a.workflow.clone(),
+                leader: a.workflow.leader().into(),
+            });
+        }
+        let (actor, job) = {
+            let (k, v) = a.jobs.iter().next()?;
+            (k.clone(), v.clone())
+        };
+        if job.action.starts_with("read:") {
+            a.ai_dispatched = true;
+            return Some(PendingAi::Specialist {
+                run_id: a.id.clone(),
+                actor,
+                task: job.task,
+                input: job.input,
+            });
+        }
+        if job.action == "result" && a.ai_synthesis.is_none() {
+            a.ai_dispatched = true;
+            return Some(PendingAi::Synthesis {
+                run_id: a.id.clone(),
+                leader: actor,
+                workflow: a.workflow.clone(),
+                evidence: a.evidence.clone(),
+                input: job.input,
+            });
+        }
+        None
+    }
+}
+
+fn spawn_ai_step(
+    session: Arc<Mutex<Session>>,
+    cfg: Arc<crate::reasoning::ProviderConfig>,
+    sem: Arc<Semaphore>,
+    global_used: Arc<AtomicU32>,
+    task: PendingAi,
+) {
+    tokio::spawn(async move {
+        let Ok(_permit) = sem.acquire_owned().await else {
+            return;
+        };
+        match task {
+            PendingAi::Plan {
+                run_id,
+                workflow,
+                leader,
+            } => {
+                // Guard against duplicate spawn for the same step.
+                {
+                    let s = session.lock().unwrap();
+                    if s.active
+                        .as_ref()
+                        .is_none_or(|a| a.id != run_id || !a.ai_pending || a.ai_plan.is_some())
+                    {
+                        return;
+                    }
+                }
+                let allowed = workflow.tasks();
+                let domain_name = match workflow.domain {
+                    crate::workflow::Domain::Education => "education",
+                    crate::workflow::Domain::Finance => "finance",
+                };
+                let ctx = format!(
+                    "case={} leader={leader} (Note: curriculum depends on verified assessment gaps)",
+                    workflow.case
+                );
+                global_used.fetch_add(1, Ordering::Relaxed);
+                let res = cfg
+                    .coordinate_plan(&leader, domain_name, &allowed, &ctx)
+                    .await;
+                let mut s = session.lock().unwrap();
+                if s.active.as_ref().is_none_or(|a| a.id != run_id) {
+                    return;
+                }
+                s.ai_calls_used += 1;
+                match res {
+                    Ok(out) => {
+                        let first = out.value.first_task.clone();
+                        let enforced_order = match workflow.domain {
+                            crate::workflow::Domain::Finance => {
+                                if first == "receipt" {
+                                    ["receipt", "po"]
+                                } else {
+                                    ["po", "receipt"]
+                                }
+                            }
+                            // Education curriculum strictly requires verified assessment gaps first.
+                            crate::workflow::Domain::Education => ["assessment", "curriculum"],
+                        };
+                        let note = if workflow.domain == crate::workflow::Domain::Education
+                            && first == "curriculum"
+                        {
+                            "Model requested curriculum first; server enforced assessment-first prerequisite."
+                        } else {
+                            ""
+                        };
+                        let plan_json = json!({
+                            "requested_first_task": first,
+                            "enforced_order": enforced_order,
+                            "required_capabilities": out.value.required_capabilities,
+                            "rationale": out.value.rationale,
+                            "note": note,
+                        });
+                        let mut meta = json!(out.meta);
+                        meta["enforced_order"] = json!(enforced_order);
+                        meta["requested_first_task"] = json!(first);
+                        s.event("ai_call", meta);
+                        if let Some(a) = s.active.as_mut() {
+                            a.task_order = enforced_order;
+                            a.ai_plan = Some(plan_json);
+                            a.ai_pending = false;
+                            a.ai_dispatched = false;
+                            a.deadline = deadline();
+                        }
+                        let _ = s.advance();
+                    }
+                    Err(e) => fail_ai(&mut s, &leader, "coordinator-plan", &cfg, e),
+                }
+            }
+            PendingAi::Specialist {
+                run_id,
+                actor,
+                task,
+                input,
+            } => {
+                // Skip if already resolved or cancelled.
+                {
+                    let s = session.lock().unwrap();
+                    if s.active
+                        .as_ref()
+                        .is_none_or(|a| a.id != run_id || !a.ai_pending)
+                    {
+                        return;
+                    }
+                }
+                global_used.fetch_add(1, Ordering::Relaxed);
+                let result: Result<(crate::reasoning::AiCallMeta, bool, Value)> = match task
+                    .as_str()
+                {
+                    "assessment" => cfg
+                        .analyze_assessment(&actor, &input["rubric"], &input["answers"])
+                        .await
+                        .and_then(|out| {
+                            let expected = crate::workflow::solve("assessment", &input)?;
+                            let exp_score = expected["score"].as_u64().unwrap_or(99);
+                            let exp_total = expected["total"].as_u64().unwrap_or(99);
+                            let exp_gaps: Vec<String> = expected["gaps"]
+                                .as_array()
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|g| g["question"].as_str().map(String::from))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let ok = out.value.score == exp_score
+                                && out.value.total == exp_total
+                                && out.value.gap_questions == exp_gaps;
+                            Ok((out.meta, ok, json!(out.value)))
+                        }),
+                    "curriculum" => cfg
+                        .select_curriculum(&actor, &input["catalog"], &input["assessment"]["gaps"])
+                        .await
+                        .and_then(|out| {
+                            let expected = crate::workflow::solve("curriculum", &input)?;
+                            let exp_ids: Vec<String> = expected
+                                .as_array()
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|s| s["resource"].as_str().map(String::from))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let ok = out.value.resource_ids == exp_ids;
+                            Ok((out.meta, ok, json!(out.value)))
+                        }),
+                    "po" => cfg.extract_po(&actor, &input).await.map(|out| {
+                        let ok = out.value.order == input["order"].as_str().unwrap_or("")
+                            && out.value.units == input["units"].as_u64().unwrap_or(u64::MAX)
+                            && out.value.price_cents
+                                == input["price_cents"].as_u64().unwrap_or(u64::MAX);
+                        (out.meta, ok, json!(out.value))
+                    }),
+                    "receipt" => cfg.extract_receipt(&actor, &input).await.map(|out| {
+                        let ok = out.value.order == input["order"].as_str().unwrap_or("")
+                            && out.value.delivered_units
+                                == input["units"].as_u64().unwrap_or(u64::MAX);
+                        (out.meta, ok, json!(out.value))
+                    }),
+                    _ => Err(Invalid("unsupported AI specialist task")),
+                };
+                let mut s = session.lock().unwrap();
+                if s.active.as_ref().is_none_or(|a| a.id != run_id) {
+                    return;
+                }
+                s.ai_calls_used += 1;
+                match result {
+                    Ok((mut meta, ok, payload)) => {
+                        meta.verified = ok;
+                        let mut ev = json!(meta);
+                        ev["output"] = payload;
+                        s.event("ai_call", ev);
+                        if ok {
+                            if let Some(a) = s.active.as_mut() {
+                                a.ai_pending = false;
+                                a.ai_dispatched = false;
+                                a.deadline = deadline();
+                            }
+                        } else {
+                            s.event(
+                                "ai_error",
+                                json!({"actor":actor,"stage":meta.stage,"reason":"Model output failed independent verification against source evidence."}),
+                            );
+                            let _ = s.finish(
+                                "halted",
+                                json!({"reason":"AI specialist output rejected by independent verifier. Retry in Offline deterministic mode."}),
+                            );
+                        }
+                    }
+                    Err(e) => fail_ai(&mut s, &actor, &format!("specialist-{task}"), &cfg, e),
+                }
+            }
+            PendingAi::Synthesis {
+                run_id,
+                leader,
+                workflow,
+                evidence,
+                input,
+            } => {
+                {
+                    let s = session.lock().unwrap();
+                    if s.active
+                        .as_ref()
+                        .is_none_or(|a| a.id != run_id || !a.ai_pending || a.ai_synthesis.is_some())
+                    {
+                        return;
+                    }
+                }
+                global_used.fetch_add(1, Ordering::Relaxed);
+                let res: Result<(crate::reasoning::AiCallMeta, bool, Value)> = match workflow.domain
+                {
+                    crate::workflow::Domain::Education => cfg
+                        .synthesize_education(
+                            &leader,
+                            &evidence["assessment"],
+                            &evidence["curriculum"],
+                        )
+                        .await
+                        .map(|out| {
+                            let valid_gaps: Vec<&str> = evidence["assessment"]["gaps"]
+                                .as_array()
+                                .map(|arr| {
+                                    arr.iter().filter_map(|g| g["question"].as_str()).collect()
+                                })
+                                .unwrap_or_default();
+                            let ok = if valid_gaps.is_empty() {
+                                out.value.priority_gap == "none"
+                            } else {
+                                valid_gaps.contains(&out.value.priority_gap.as_str())
+                            };
+                            (out.meta, ok, json!(out.value))
+                        }),
+                    crate::workflow::Domain::Finance => cfg
+                        .synthesize_finance(
+                            &leader,
+                            &input["invoice"],
+                            &evidence["po"],
+                            &evidence["receipt"],
+                        )
+                        .await
+                        .and_then(|out| {
+                            let expected = crate::workflow::solve("result", &input)?;
+                            let ok = out.value.decision
+                                == expected["decision"].as_str().unwrap_or("")
+                                && out.value.discrepancy_cents
+                                    == expected["discrepancy_cents"].as_i64();
+                            Ok((out.meta, ok, json!(out.value)))
+                        }),
+                };
+                let mut s = session.lock().unwrap();
+                if s.active.as_ref().is_none_or(|a| a.id != run_id) {
+                    return;
+                }
+                s.ai_calls_used += 1;
+                match res {
+                    Ok((mut meta, ok, payload)) => {
+                        meta.verified = ok;
+                        let mut ev = json!(meta);
+                        ev["output"] = payload.clone();
+                        s.event("ai_call", ev);
+                        if ok {
+                            if let Some(a) = s.active.as_mut() {
+                                a.ai_synthesis = Some(payload);
+                                a.ai_pending = false;
+                                a.ai_dispatched = false;
+                                a.deadline = deadline();
+                            }
+                        } else {
+                            s.event(
+                                "ai_error",
+                                json!({"actor":leader,"stage":"coordinator-synthesis","reason":"Model synthesis contradicted verified evidence."}),
+                            );
+                            let _ = s.finish(
+                                "halted",
+                                json!({"reason":"AI synthesis rejected by independent verifier. Retry in Offline deterministic mode."}),
+                            );
+                        }
+                    }
+                    Err(e) => fail_ai(&mut s, &leader, "coordinator-synthesis", &cfg, e),
+                }
+            }
+        }
+    });
+}
+
+fn fail_ai(
+    s: &mut Session,
+    actor: &str,
+    stage: &str,
+    cfg: &crate::reasoning::ProviderConfig,
+    err: crate::Error,
+) {
+    let reason = match err {
+        Invalid(msg) => msg.to_string(),
+        _ => "AI provider failure".to_string(),
+    };
+    s.event(
+        "ai_error",
+        json!({
+            "actor": actor,
+            "stage": stage,
+            "provider": cfg.provider_name,
+            "model": cfg.model,
+            "reason": reason,
+        }),
+    );
+    let _ = s.finish(
+        "halted",
+        json!({"reason": format!("{reason}. Choose Offline deterministic mode to continue.")}),
+    );
 }
 async fn limit(req: axum::extract::Request, next: Next) -> Response {
     let mut r = tokio::time::timeout(Duration::from_secs(5), next.run(req))
@@ -995,6 +1485,16 @@ async fn limit(req: axum::extract::Request, next: Next) -> Response {
     r
 }
 pub fn router(key: Arc<Passport>, port: u16) -> Router {
+    let ai_cfg = crate::reasoning::ProviderConfig::from_env().map(Arc::new);
+    router_with_ai(key, port, ai_cfg)
+}
+
+pub fn router_with_ai(
+    key: Arc<Passport>,
+    port: u16,
+    ai_cfg: Option<Arc<crate::reasoning::ProviderConfig>>,
+) -> Router {
+    let max_conc = ai_cfg.as_ref().map(|c| c.max_concurrent).unwrap_or(1);
     let hub = Hub {
         sessions: Default::default(),
         key,
@@ -1002,6 +1502,9 @@ pub fn router(key: Arc<Passport>, port: u16) -> Router {
         pool: Arc::new(Semaphore::new(32)),
         creation: Default::default(),
         requests: Default::default(),
+        ai_cfg,
+        ai_sem: Arc::new(Semaphore::new(max_conc)),
+        ai_global_used: Arc::new(AtomicU32::new(0)),
     };
     if port != 0 {
         let sessions = Arc::downgrade(&hub.sessions);

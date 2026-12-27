@@ -83,6 +83,20 @@ export function describe({ kind, detail: d }: EventRow) {
       );
     case "quantum":
       return "Classical-only test · " + (d.accepted ? "accepted" : "rejected");
+    case "ai_call":
+      return (
+        who +
+        " · " +
+        d.stage +
+        " · " +
+        d.model +
+        " · " +
+        d.latency_ms +
+        "ms · " +
+        (d.verified ? "verified" : "rejected")
+      );
+    case "ai_error":
+      return who + " · AI error · " + d.reason;
     default:
       return kind;
   }
@@ -136,7 +150,71 @@ export function Timeline({
 function isThreat(e: EventRow) {
   return (
     (e.kind === "network" && e.detail.response !== "accepted") ||
-    (e.kind === "verification" && !e.detail.accepted)
+    (e.kind === "verification" && !e.detail.accepted) ||
+    e.kind === "ai_error" ||
+    (e.kind === "ai_call" && !e.detail.verified)
+  );
+}
+export function AiTrace({ events }: { events: EventRow[] }) {
+  const rows = events.filter(
+    (e) => e.kind === "ai_call" || e.kind === "ai_error",
+  );
+  if (!rows.length) return null;
+  return (
+    <section className="glass discovery aiTrace">
+      <div className="row">
+        <h3>
+          <Activity />
+          LIVE AI collaboration trace
+        </h3>
+        <small>
+          {rows.filter((r) => r.kind === "ai_call").length} model calls
+        </small>
+      </div>
+      <div className="discGrid aiList">
+        {rows.map((e) => {
+          const d = e.detail;
+          const isErr = e.kind === "ai_error";
+          return (
+            <div
+              key={e.hash}
+              className={
+                "discRow aiRow " +
+                (isErr || !d.verified ? "rejected" : "chosen")
+              }
+            >
+              <div>
+                <b>
+                  {names[d.actor] || d.actor} · {d.stage}
+                </b>
+                <small>
+                  {d.provider} · {d.model}
+                  {!isErr && (
+                    <>
+                      {" "}
+                      · {d.latency_ms} ms · {d.prompt_tokens}→
+                      {d.completion_tokens} tok
+                    </>
+                  )}
+                </small>
+                <p className="aiSummary">{isErr ? d.reason : d.summary}</p>
+              </div>
+              <div className="discRight">
+                <span
+                  className={"pill " + (isErr || !d.verified ? "no" : "ok")}
+                >
+                  {isErr
+                    ? "error"
+                    : d.verified
+                      ? "verified"
+                      : "rejected"}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
   );
 }
 export function Plot({

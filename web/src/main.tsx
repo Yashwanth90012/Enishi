@@ -31,6 +31,7 @@ import {
   Passport,
   Timeline,
   DiscoveryFeed,
+  AiTrace,
   describe,
 } from "./graph";
 import { useLive, Live, Data, EventRow } from "./runtime";
@@ -230,6 +231,17 @@ function Result({ current }: { current: Data }) {
             : money(r.discrepancy_cents) + " discrepancy"}
         </p>
       )}
+      {current.ai?.synthesis && (
+        <div className="aiResultNote">
+          <span className="pill ok">
+            LIVE AI · {current.ai.provider} · {current.ai.model}
+          </span>
+          <p>
+            {current.ai.synthesis.recommendation ||
+              current.ai.synthesis.rationale}
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -238,10 +250,25 @@ function Mission({
   start,
 }: {
   l: Live;
-  start: (domain: string, c: string, probe?: string, recover?: boolean) => void;
+  start: (
+    domain: string,
+    c: string,
+    probe?: string,
+    recover?: boolean,
+    useAi?: boolean,
+    demoToken?: string,
+  ) => void;
 }) {
   const [domain, choose] = useState("education"),
-    [fixture, pick] = useState("standard");
+    [fixture, pick] = useState("standard"),
+    [useAi, setUseAi] = useState(false),
+    [demoToken, setDemoToken] = useState("");
+  const aiStatus = l.status?.reasoning_status;
+  const aiReady =
+    !!aiStatus?.hosted_ai_enabled &&
+    aiStatus.calls_budget - aiStatus.calls_used >= 4 &&
+    aiStatus.global_budget - aiStatus.global_used >= 4;
+  const lastErr = l.events.findLast((e) => e.kind === "ai_error");
   const school = l.catalog!.education,
     finance = l.catalog!.finance[fixture],
     ed = domain === "education";
@@ -267,6 +294,75 @@ function Mission({
           </button>
         ))}
       </div>
+      <div className="seg modeSeg" role="group" aria-label="Reasoning mode">
+        <button aria-pressed={!useAi} onClick={() => setUseAi(false)}>
+          Offline
+        </button>
+        <button
+          aria-pressed={useAi}
+          onClick={() => setUseAi(true)}
+          title={
+            aiStatus?.provider_name
+              ? `${aiStatus.provider_name} · ${aiStatus.model}`
+              : "AI provider not enabled on this server"
+          }
+        >
+          LIVE AI
+        </button>
+      </div>
+      <div className="modeBanner">
+        {useAi ? (
+          aiReady ? (
+            <span className="pill ok">
+              LIVE AI · {aiStatus.provider_name} · {aiStatus.model} ·{" "}
+              {aiStatus.calls_budget - aiStatus.calls_used} left
+            </span>
+          ) : (
+            <span className="pill warn">
+              {aiStatus?.provider_configured
+                ? "LIVE AI disabled or quota exhausted"
+                : "LIVE AI unavailable (no server key)"}
+            </span>
+          )
+        ) : (
+          <span className="pill muted">
+            Offline deterministic · no paid inference
+          </span>
+        )}
+      </div>
+      {useAi && aiStatus?.demo_token_required && (
+        <label className="tokenLabel">
+          Demo authorization token
+          <input
+            type="password"
+            autoComplete="off"
+            value={demoToken}
+            placeholder="Server-issued judge token"
+            onChange={(e) => setDemoToken(e.target.value)}
+          />
+        </label>
+      )}
+      {useAi && !aiReady && (
+        <div className="aiFallback">
+          <small>
+            Live inference is unavailable right now. Switch back to Offline
+            deterministic mode to run without external calls.
+          </small>
+          <button className="secondaryBtn" onClick={() => setUseAi(false)}>
+            Use Offline mode
+          </button>
+        </div>
+      )}
+      {useAi &&
+        l.status?.current?.state === "halted" &&
+        lastErr && (
+          <div className="aiFallback">
+            <small>{lastErr.detail.reason}</small>
+            <button className="secondaryBtn" onClick={() => setUseAi(false)}>
+              Switch to Offline mode
+            </button>
+          </div>
+        )}
       <label>
         Fictional evidence
         <select
@@ -317,29 +413,36 @@ function Mission({
           </div>
         ))
       )}
-      <div className="modeBanner">
-        <span className="pill muted">
-          {l.status?.reasoning_status?.hosted_ai_enabled
-            ? "AI enabled · " +
-              (l.status.reasoning_status.calls_budget -
-                l.status.reasoning_status.calls_used) +
-              " calls left"
-            : "Offline deterministic · no paid inference"}
-        </span>
-      </div>
       <p>
-        Agents discover qualified partners automatically after capability
-        attestation. Deterministic checks verify every score and calculation.
+        {useAi
+          ? "Each collaborating agent calls the configured server-side model (4 calls per mission). Rust independently verifies every claim, ID and calculation."
+          : "Agents discover qualified partners automatically after capability attestation. Deterministic checks verify every score and calculation."}
       </p>
       <button
         className="primary"
         disabled={
-          !!l.busy || l.disconnected || l.status!.current?.state === "running"
+          !!l.busy ||
+          l.disconnected ||
+          l.status!.current?.state === "running" ||
+          (useAi && !aiReady)
         }
-        onClick={() => start(domain, fixture)}
+        onClick={() =>
+          start(
+            domain,
+            fixture,
+            undefined,
+            true,
+            useAi,
+            demoToken || undefined,
+          )
+        }
       >
         <Play />
-        {l.busy === "start" ? "Connecting workers…" : "Start mission"}
+        {l.busy === "start"
+          ? "Connecting workers…"
+          : useAi
+            ? "Start LIVE AI mission"
+            : "Start mission"}
       </button>
       {l.status!.current && <Result current={l.status!.current} />}
     </aside>
@@ -675,6 +778,8 @@ function App() {
     fixture: string,
     probe?: string,
     recover = true,
+    useAi = false,
+    demoToken?: string,
   ) {
     void l.act("start", async () => {
       const roles = domain === "finance" ? [...fin] : [...edu];
@@ -693,7 +798,13 @@ function App() {
         }
       }
       await l.enable(roles);
-      await l.cmd({ op: "start", workflow: { domain, case: fixture }, probe });
+      await l.cmd({
+        op: "start",
+        workflow: { domain, case: fixture },
+        probe,
+        use_ai: useAi,
+        ...(demoToken ? { demo_token: demoToken } : {}),
+      });
     });
   }
   function reset() {
@@ -794,9 +905,11 @@ function App() {
                     Sandbox <code>{l.id.slice(0, 8)}</code>
                   </span>
                   <span>
-                    {aiStatus?.hosted_ai_enabled
-                      ? "AI mode ready"
-                      : "Offline deterministic"}
+                    {aiStatus?.mode === "live-ai"
+                      ? `LIVE AI · ${aiStatus.provider_name} · ${aiStatus.model}`
+                      : aiStatus?.hosted_ai_enabled
+                        ? `AI ready · ${aiStatus.provider_name} · ${aiStatus.model}`
+                        : "Offline deterministic"}
                   </span>
                   <span>{online} online</span>
                 </>
@@ -881,7 +994,10 @@ function App() {
                 </div>
                 <div className="lowerStack">
                   {(tab === 1 || tab === 2) && (
-                    <DiscoveryFeed events={l.events} />
+                    <>
+                      <AiTrace events={l.events} />
+                      <DiscoveryFeed events={l.events} />
+                    </>
                   )}
                   <Timeline
                     title={tab === 2 ? "Incident timeline" : "Network activity"}
