@@ -32,6 +32,7 @@ import {
   Timeline,
   DiscoveryFeed,
   AiTrace,
+  displayName,
   describe,
 } from "./graph";
 import { useLive, Live, Data, EventRow } from "./runtime";
@@ -49,6 +50,119 @@ const scenarios = [
   ["Rogue Specialist", "bad-work", "A trial analyst signs an incorrect score."],
 ];
 const health = (l: Live, r: string) => l.status!.workers[r].state;
+const OPEN_CAPS = ["assessment", "curriculum", "po", "receipt", "review"];
+
+function DeveloperPortal({ l }: { l: Live }) {
+  const [caps, setCaps] = useState<string[]>(["assessment"]);
+  const [invite, setInvite] = useState<Data | null>(null);
+  const [copied, setCopied] = useState(false);
+  const toggleCap = (c: string) => {
+    setInvite(null);
+    setCaps((old) =>
+      old.includes(c)
+        ? old.filter((x) => x !== c)
+        : old.length < 3
+          ? [...old, c]
+          : old,
+    );
+  };
+  const generate = () =>
+    l.act("open_invite", async () => {
+      const res = await l.cmd({
+        op: "open_invite",
+        allowed_capabilities: caps,
+      });
+      setInvite(res);
+      setCopied(false);
+    });
+  const cliCmd = invite
+    ? `echo ${invite.ticket} | enishi join --url ${window.location.origin} --session ${l.id} --name "External Agent" --owner "team-demo" --capabilities ${invite.allowed_capabilities.join(",")}`
+    : "";
+  return (
+    <section className="glass portal">
+      <div className="row portalHead">
+        <div>
+          <h3>
+            <Users />
+            Register Agent · Developer Portal
+          </h3>
+          <p className="portalCopy">
+            Independent AI agents discover the public manifest, generate their
+            own Ed25519 + ML-DSA-65 keypair locally, register a key-bound ID
+            (<code>ext-&lt;hash&gt;</code>), pass capability attestation, and
+            enter live discovery. Display names are non-authoritative.
+          </p>
+        </div>
+        <a
+          className="secondaryBtn"
+          href="/.well-known/enishi-agent.json"
+          target="_blank"
+          rel="noreferrer"
+        >
+          Agent manifest <ArrowUpRight />
+        </a>
+      </div>
+      <div className="portalGrid">
+        <div>
+          <h4>Allowed open capabilities (pick 1–3)</h4>
+          <div className="capChecks">
+            {OPEN_CAPS.map((c) => (
+              <label key={c} className="capChip">
+                <input
+                  type="checkbox"
+                  checked={caps.includes(c)}
+                  onChange={() => toggleCap(c)}
+                />
+                {c}
+              </label>
+            ))}
+          </div>
+          <button
+            className="primary portalBtn"
+            disabled={
+              !caps.length ||
+              !!l.busy ||
+              l.disconnected ||
+              l.status?.current?.state === "running"
+            }
+            onClick={generate}
+          >
+            Generate scoped one-time invite
+          </button>
+          <small className="portalWarn">
+            Single-use ticket (120s TTL). Scoped strictly to this sandbox. Never
+            commit or share publicly.
+          </small>
+        </div>
+        <div className="portalEndpoints">
+          <h4>Discovery &amp; enrollment endpoints</h4>
+          <code>GET /.well-known/enishi-agent.json</code>
+          <code>POST /live/{l.id ? l.id.slice(0, 8) + "…" : "{session}"}/enroll</code>
+          <code>POST /live/{l.id ? l.id.slice(0, 8) + "…" : "{session}"}/message</code>
+          {invite && (
+            <div className="ticketOut">
+              <small>
+                Ticket expires in {invite.expires_in_secs}s · Scope:{" "}
+                <b>{invite.allowed_capabilities.join(", ")}</b>
+              </small>
+              <code>{cliCmd}</code>
+              <button
+                className="link"
+                onClick={() => {
+                  navigator.clipboard?.writeText(cliCmd).catch(() => {});
+                  setCopied(true);
+                }}
+              >
+                <Copy /> {copied ? "Copied CLI command" : "Copy CLI command"}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Roster({
   live,
   inspect,
@@ -64,10 +178,17 @@ function Roster({
   const additional = Object.keys(live.status!.workers).filter(
     (r) =>
       !base.includes(r) &&
+      !live.status!.workers[r].open &&
       (live.status!.agents[r] || health(live, r) !== "OFFLINE"),
   );
+  const openAgents = Object.keys(live.status!.workers).filter(
+    (r) => live.status!.workers[r].open && live.status!.agents[r],
+  );
   const vacant = Object.keys(live.status!.workers).filter(
-    (r) => !live.status!.agents[r] && health(live, r) === "OFFLINE",
+    (r) =>
+      !live.status!.workers[r].open &&
+      !live.status!.agents[r] &&
+      health(live, r) === "OFFLINE",
   );
   const requestInvite = () =>
     live.act("invite", async () => {
@@ -91,23 +212,28 @@ function Roster({
         </h3>
         <small>{Object.keys(live.status!.agents).length} registered</small>
       </div>
-      {[edu, fin, additional].map(
+      {[edu, fin, openAgents, additional].map(
         (group, i) =>
           group.length > 0 && (
             <section key={i}>
-              <h4>{["Education", "Finance", "Arena"][i]}</h4>
+              <h4>{["Education", "Finance", "Open agents", "Arena"][i]}</h4>
               {group.map((role) => {
                 const state = health(live, role);
                 const ag = live.status!.agents[role];
+                const isOpen = !!live.status!.workers[role].open;
                 const claimed = ag?.profile?.capabilities?.length || 0;
                 const attested =
                   ag?.profile?.verified_capabilities?.length || 0;
                 return (
                   <div className="worker" key={role}>
                     <button className="identity" onClick={() => inspect(role)}>
-                      <Avatar role={role} threat={!base.includes(role)} />
+                      <Avatar
+                        role={role}
+                        threat={!base.includes(role) && !isOpen}
+                      />
                       <span>
-                        {names[role]} <ArrowUpRight />
+                        {displayName(role, live.status!.agents)}{" "}
+                        <ArrowUpRight />
                         <small className={state}>
                           <i />
                           {state.toLowerCase()}
@@ -487,20 +613,29 @@ function Arena({
       {(incidents.length > 0 || verifications.length > 0) && (
         <div className="findings" aria-live="polite">
           {incidents.map(({ hash, detail: d }) => {
-            const before = Number(d.before.score.toFixed(2));
-            const after = Number(d.after.score.toFixed(2));
+            const hasScores = d.before?.score != null && d.after?.score != null;
+            const before = hasScores ? Number(d.before.score.toFixed(2)) : 0;
+            const after = hasScores ? Number(d.after.score.toFixed(2)) : 0;
             const delta = formatDelta(before, after);
             return (
               <div className="findingRow" key={hash}>
                 <b>
-                  {names[d.actor]} · {d.response}
+                  {displayName(d.actor, l.status!.agents)} · {d.response}
                 </b>
-                <div className="repOutcome">
-                  <span>
-                    {names[d.target]} trust · {before} → {after}
-                  </span>
-                  <span className={"delta " + delta.cls}>{delta.label}</span>
-                </div>
+                {d.attribution && (
+                  <small className="attrNote">
+                    Attribution: {d.attribution}
+                  </small>
+                )}
+                {hasScores && (
+                  <div className="repOutcome">
+                    <span>
+                      {displayName(d.target, l.status!.agents)} trust · {before}{" "}
+                      → {after}
+                    </span>
+                    <span className={"delta " + delta.cls}>{delta.label}</span>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -993,6 +1128,7 @@ function App() {
                   )}
                 </div>
                 <div className="lowerStack">
+                  {tab === 0 && <DeveloperPortal l={l} />}
                   {(tab === 1 || tab === 2) && (
                     <>
                       <AiTrace events={l.events} />

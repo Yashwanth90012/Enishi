@@ -36,6 +36,28 @@ enum Command {
         #[arg(long, default_value_t = 200)]
         delay_ms: u64,
     },
+    /// Discover ENISHI manifest and join as a newly generated external agent identity.
+    /// Reads the scoped single-use invite ticket from stdin or ENISHI_INVITE_TICKET.
+    Join {
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        owner: String,
+        #[arg(long, value_delimiter = ',')]
+        capabilities: Vec<String>,
+        #[arg(long, default_value = "honest")]
+        behavior: String,
+        #[arg(long, default_value = "coach")]
+        target: String,
+        #[arg(long, default_value_t = 200)]
+        delay_ms: u64,
+        #[arg(long, default_value_t = 0)]
+        duration_secs: u64,
+    },
     Baseline,
     Impersonation,
     FakeReviews,
@@ -134,6 +156,30 @@ async fn main() -> Result<()> {
             url,
             delay_ms,
         } => return enishi::worker::run(port, url, session, role, delay_ms).await,
+        Command::Join {
+            url,
+            session,
+            name,
+            owner,
+            capabilities,
+            behavior,
+            target,
+            delay_ms,
+            duration_secs,
+        } => {
+            return enishi::worker::join_open(enishi::worker::JoinArgs {
+                url,
+                session,
+                name,
+                owner,
+                capabilities,
+                behavior,
+                target,
+                delay_ms,
+                duration_secs,
+            })
+            .await;
+        }
         Command::Serve { port } => return api::serve(port).await,
         Command::Verify { file, key } => return verify(file, key),
         Command::Baseline => vec![Scenario::Baseline],

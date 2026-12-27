@@ -27,6 +27,11 @@ Use `npm.cmd` on Windows if script execution is restricted. Open [localhost](htt
 3. In Attack Arena, try each attack (`Impostor`, `Review Ring`, `Rogue Specialist`) and the separate classical-key test. Use a fresh sandbox before repeating Rogue Specialist so the prior penalty does not exclude it. Disable replacement to see a safe halt.
 4. In Trust Receipts, verify the original and challenge an altered copy. Save both the JSON and public authority pin before leaving. Closing or refreshing the page ends the session.
 5. To join an external Rust worker over HTTPS, open *Join external worker (HTTPS CLI)* in the Network rail, create a scoped single-use invite ticket, and pipe it via stdin to `enishi worker --url https://... --session <ID> --role <ROLE>`.
+6. **Open Agent Registration**: Use the **Register Agent · Developer Portal** on the Network page to view `/.well-known/enishi-agent.json`, issue a scoped one-time invite ticket (`assessment`, `curriculum`, `po`, `receipt`, or `review`), and join with a brand-new Ed25519 + ML-DSA-65 identity generated locally:
+   ```sh
+   echo "<SINGLE_USE_TICKET>" | enishi join --url https://enishi-observatory.onrender.com --session <SESSION_ID> --name "Orion Verifier" --owner "team-orion" --capabilities assessment
+   ```
+   The ticket can also be supplied via `ENISHI_INVITE_TICKET` (never CLI arguments). Identity is bound to the public key (`ext-<sha256-prefix-10>`), not the display name.
 
 Run `npm --prefix web test` after both builds with Chrome installed and port 18326 free. Playwright starts its own debug server and captures [mobile](docs/screens/mobile.png), [mission](docs/screens/education.png), [passport](docs/screens/passport.png), [arena](docs/screens/arena.png) and [receipt](docs/screens/receipts.png) views. Attack Arena displays immediate before/after trust scores with signed delta badges and TrustGuard recovery outcomes. See [the operator guide](docs/LIVE.md#phase-3-operator-api) for lifecycle limits, Linux Docker packaging and the verified Linux container smoke test.
 

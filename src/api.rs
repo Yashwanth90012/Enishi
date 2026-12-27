@@ -92,7 +92,8 @@ pub fn router() -> Router {
 }
 fn build(port: u16) -> Router {
     let key = Arc::new(Passport::generate());
-    let live = crate::live::router(key.clone(), port);
+    let live = crate::live::router(key.clone(), port)
+        .route("/.well-known/enishi-agent.json", get(agent_manifest));
     if std::env::var("ENISHI_HOSTED").as_deref() == Ok("1") {
         return live.route(
             "/health",
@@ -133,6 +134,45 @@ pub async fn serve(port: u16) -> Result<()> {
         );
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+async fn agent_manifest() -> impl axum::response::IntoResponse {
+    let body = json!({
+        "protocol": "enishi-agent-v1",
+        "name": "ENISHI Agent Trust Network",
+        "policy": crate::passport::POLICY,
+        "endpoints": {
+            "manifest": "/.well-known/enishi-agent.json",
+            "health": "/health",
+            "create_session": "/live",
+            "enroll": "/live/{session}/enroll",
+            "message": "/live/{session}/message",
+            "control": "/live/{session}/control"
+        },
+        "allowed_open_capabilities": crate::live::OPEN_CAPS,
+        "identity_binding": "key-derived (ext-<sha256-prefix-10>); display name is non-authoritative",
+        "attestation_required": true,
+        "reputation_floor": 40.0,
+        "discovery_rule": "highest score >= 40, then ascending enrollment ID",
+        "ticket_ttl_secs": 120,
+        "heartbeat_lease_secs": 5,
+        "cli_example": "echo <INVITE_TICKET> | enishi join --url <ORIGIN> --session <SESSION_ID> --name \"External Agent\" --owner \"team-id\" --capabilities assessment",
+        "security_boundaries": [
+            "Mandatory Ed25519 + ML-DSA-65 hybrid signatures on enrollment, attestation, heartbeats and work.",
+            "No self-attestation: capabilities enter discovery only after passing server-checked challenges.",
+            "Single-use scoped invite ticket passed via stdin or ENISHI_INVITE_TICKET env var only.",
+            "No external posting or human contact; isolated in-memory sandbox sessions only.",
+            "Deterministic offline reasoning is default; hosted AI requires explicit server opt-in and demo token."
+        ]
+    });
+    (
+        [
+            ("content-type", "application/json; charset=utf-8"),
+            ("x-content-type-options", "nosniff"),
+            ("cache-control", "public, max-age=300"),
+        ],
+        serde_json::to_string_pretty(&body).unwrap_or_default(),
+    )
 }
 
 async fn asset(name: String) -> std::result::Result<impl axum::response::IntoResponse, StatusCode> {

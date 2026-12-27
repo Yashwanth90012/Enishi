@@ -30,6 +30,65 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
+pub const OPEN_CAPS: [&str; 5] = ["assessment", "curriculum", "po", "receipt", "review"];
+
+pub fn open_agent_id(public_key: &str) -> String {
+    format!("ext-{}", &hash(&public_key)[..10])
+}
+
+fn clean_label(s: &str, max_len: usize) -> Result<String> {
+    let t = s.trim();
+    if t.len() < 2
+        || t.len() > max_len
+        || t.chars()
+            .any(|c| c.is_control() || !(c.is_ascii_alphanumeric() || " -_.".contains(c)))
+    {
+        return Err(Invalid("invalid agent metadata"));
+    }
+    Ok(t.to_string())
+}
+
+pub fn build_open_profile(
+    name: &str,
+    owner: &str,
+    public_key: String,
+    capabilities: Vec<String>,
+    allowed: &[String],
+) -> Result<Profile> {
+    let name = clean_label(name, 40)?;
+    let owner = clean_label(owner, 40)?;
+    if capabilities.is_empty() || capabilities.len() > 3 {
+        return Err(Invalid("select 1 to 3 capabilities"));
+    }
+    let mut seen = BTreeSet::new();
+    let mut permissions = Vec::new();
+    for cap in &capabilities {
+        if !OPEN_CAPS.contains(&cap.as_str())
+            || !allowed.iter().any(|a| a == cap)
+            || !seen.insert(cap.as_str())
+        {
+            return Err(Invalid("unauthorized or duplicate capability claim"));
+        }
+        if cap == "review" {
+            permissions.push("review".into());
+        } else {
+            permissions.push(format!("read:{cap}"));
+        }
+    }
+    let id = open_agent_id(&public_key);
+    Ok(Profile {
+        id,
+        name,
+        owner,
+        fingerprint: hash(&public_key),
+        public_key,
+        capabilities,
+        verified_capabilities: vec![],
+        permissions,
+        available: false,
+    })
+}
+
 pub fn profile(role: &str, key: String) -> Result<Profile> {
     let (name, skills): (&str, &[&str]) = match role {
         "coach" => ("Learning Coach", &["education"]),
@@ -151,6 +210,10 @@ enum Control {
     Invite {
         role: String,
     },
+    #[serde(rename = "open_invite")]
+    OpenInvite {
+        allowed_capabilities: Vec<String>,
+    },
     Switch {
         role: String,
         on: bool,
@@ -205,11 +268,17 @@ struct Active {
     ai_provider: Option<String>,
     ai_model: Option<String>,
 }
+#[derive(Clone)]
+struct OpenTicket {
+    allowed_capabilities: Vec<String>,
+    created: Instant,
+}
 struct Session {
     sid: String,
     admin: String,
     born: Instant,
     tickets: HashMap<String, (String, Instant)>,
+    open_tickets: HashMap<String, OpenTicket>,
     members: BTreeMap<String, Member>,
     db: Ledger,
     log: Vec<Event>,
@@ -347,7 +416,25 @@ impl Session {
                 } else {
                     "OFFLINE"
                 };
-                states[id] = json!({"state":state,"last":self.heartbeat.get(id),"managed":self.children.contains_key(id)});
+                states[id] = json!({"state":state,"last":self.heartbeat.get(id),"managed":self.children.contains_key(id),"open":false});
+            }
+            for (id, member) in &self.members {
+                if ROLES.contains(&id.as_str()) {
+                    continue;
+                }
+                let state = if member.p.available {
+                    "ONLINE"
+                } else if member.enabled
+                    && self
+                        .heartbeat
+                        .get(id)
+                        .is_none_or(|t| now().saturating_sub(*t) < 6)
+                {
+                    "ENROLLING"
+                } else {
+                    "OFFLINE"
+                };
+                states[id] = json!({"state":state,"last":self.heartbeat.get(id),"managed":false,"open":true});
             }
             result["workers"] = states;
             result["server_time"] = json!(now());
@@ -430,6 +517,48 @@ impl Session {
                 let from = from.min(self.log.len());
                 let next = (from + 64).min(self.log.len());
                 Ok(json!({"next":next,"events":self.log[from..next]}))
+            }
+            Control::OpenInvite {
+                allowed_capabilities,
+            } => {
+                if allowed_capabilities.is_empty() || allowed_capabilities.len() > 3 {
+                    return Err(Invalid("choose 1 to 3 open capabilities"));
+                }
+                let open_count = self
+                    .members
+                    .keys()
+                    .filter(|k| !ROLES.contains(&k.as_str()))
+                    .count();
+                if open_count >= 12 {
+                    return Err(Invalid("Open agent limit reached for this sandbox"));
+                }
+                let mut seen = BTreeSet::new();
+                for cap in &allowed_capabilities {
+                    if !OPEN_CAPS.contains(&cap.as_str()) || !seen.insert(cap.as_str()) {
+                        return Err(Invalid("unsupported or duplicate capability scope"));
+                    }
+                }
+                if self.open_tickets.len() >= 16 {
+                    self.open_tickets
+                        .retain(|_, t| t.created.elapsed() < Duration::from_secs(120));
+                    if self.open_tickets.len() >= 16 {
+                        return Err(Invalid("too many pending open invitations"));
+                    }
+                }
+                let ticket = id();
+                self.open_tickets.insert(
+                    ticket.clone(),
+                    OpenTicket {
+                        allowed_capabilities: allowed_capabilities.clone(),
+                        created: Instant::now(),
+                    },
+                );
+                Ok(json!({
+                    "ticket": ticket,
+                    "allowed_capabilities": allowed_capabilities,
+                    "expires_in_secs": 120,
+                    "manifest_path": "/.well-known/enishi-agent.json",
+                }))
             }
             Control::Invite { role } => {
                 profile(&role, String::new())?;
@@ -515,6 +644,168 @@ impl Session {
         }
     }
     fn enroll(&mut self, token: &str, m: Message) -> Result<Value> {
+        if let Some(open_ticket) = self.open_tickets.get(token).cloned() {
+            if open_ticket.created.elapsed() > Duration::from_secs(120) || self.active.is_some() {
+                return Err(Invalid("open invitation expired or run active"));
+            }
+            if let Some(vc) = m.payload.get("verified_capabilities")
+                && vc.as_array().is_some_and(|a| !a.is_empty())
+            {
+                return Err(Invalid("self-attestation rejected"));
+            }
+            let key = m.payload["public_key"]
+                .as_str()
+                .ok_or(Invalid("missing key"))?;
+            let name = m.payload["name"]
+                .as_str()
+                .ok_or(Invalid("missing display name"))?;
+            let owner = m.payload["owner"]
+                .as_str()
+                .ok_or(Invalid("missing owner"))?;
+            let caps: Vec<String> = serde_json::from_value(m.payload["capabilities"].clone())
+                .map_err(|_| Invalid("invalid capabilities list"))?;
+            let p = build_open_profile(
+                name,
+                owner,
+                key.into(),
+                caps,
+                &open_ticket.allowed_capabilities,
+            )?;
+            if self.members.contains_key(&p.id)
+                || self
+                    .members
+                    .values()
+                    .any(|w| crate::passport::overlaps(&w.p.public_key, key))
+            {
+                return Err(Invalid("duplicate agent identity"));
+            }
+            if m.header.sender != p.id
+                || m.header.recipient != "network"
+                || m.header.action != "enroll"
+            {
+                return Err(Invalid("open enrollment scope mismatch"));
+            }
+            m.authenticate(key, &self.sid)?;
+            self.open_tickets.remove(token);
+            let agent_id = p.id.clone();
+            let member_token = id();
+            let mut pending_challenges = BTreeMap::new();
+            let mut challenges = vec![];
+            for cap in &p.capabilities {
+                let cid = id();
+                let input = challenge_input(cap, &cid);
+                pending_challenges.insert(cap.clone(), input.clone());
+                challenges.push(Job {
+                    run: self.sid.clone(),
+                    action: "attest".into(),
+                    task: cap.clone(),
+                    recipient: "network".into(),
+                    input,
+                });
+            }
+            self.event(
+                "registration",
+                json!({"profile":p,"message":m,"ed25519":true,"ml_dsa_65":true,"open":true,"challenges_issued":challenges.len()}),
+            );
+            self.members.insert(
+                agent_id.clone(),
+                Member {
+                    p,
+                    token: member_token.clone(),
+                    enabled: true,
+                    disabled_at: None,
+                    managed: false,
+                    last: Instant::now(),
+                    pending_challenges,
+                },
+            );
+            return Ok(json!({
+                "agent_id": agent_id,
+                "token": member_token,
+                "challenges": challenges,
+            }));
+        }
+        if let Some(open_ticket) = self.open_tickets.get(token).cloned() {
+            if open_ticket.created.elapsed() > Duration::from_secs(120) || self.active.is_some() {
+                return Err(Invalid("open invitation expired or run active"));
+            }
+            if let Some(vc) = m.payload.get("verified_capabilities")
+                && vc.as_array().is_some_and(|a| !a.is_empty())
+            {
+                return Err(Invalid("self-attestation rejected"));
+            }
+            let key = m.payload["public_key"]
+                .as_str()
+                .ok_or(Invalid("missing key"))?;
+            let name = m.payload["name"]
+                .as_str()
+                .ok_or(Invalid("missing display name"))?;
+            let owner = m.payload["owner"]
+                .as_str()
+                .ok_or(Invalid("missing owner"))?;
+            let caps: Vec<String> = serde_json::from_value(m.payload["capabilities"].clone())
+                .map_err(|_| Invalid("invalid capabilities list"))?;
+            let p = build_open_profile(
+                name,
+                owner,
+                key.into(),
+                caps,
+                &open_ticket.allowed_capabilities,
+            )?;
+            if self.members.contains_key(&p.id)
+                || self
+                    .members
+                    .values()
+                    .any(|w| crate::passport::overlaps(&w.p.public_key, key))
+            {
+                return Err(Invalid("duplicate agent identity"));
+            }
+            if m.header.sender != p.id
+                || m.header.recipient != "network"
+                || m.header.action != "enroll"
+            {
+                return Err(Invalid("open enrollment scope mismatch"));
+            }
+            m.authenticate(key, &self.sid)?;
+            self.open_tickets.remove(token);
+            let agent_id = p.id.clone();
+            let member_token = id();
+            let mut pending_challenges = BTreeMap::new();
+            let mut challenges = vec![];
+            for cap in &p.capabilities {
+                let cid = id();
+                let input = challenge_input(cap, &cid);
+                pending_challenges.insert(cap.clone(), input.clone());
+                challenges.push(Job {
+                    run: self.sid.clone(),
+                    action: "attest".into(),
+                    task: cap.clone(),
+                    recipient: "network".into(),
+                    input,
+                });
+            }
+            self.event(
+                "registration",
+                json!({"profile":p,"message":m,"ed25519":true,"ml_dsa_65":true,"open":true,"challenges_issued":challenges.len()}),
+            );
+            self.members.insert(
+                agent_id.clone(),
+                Member {
+                    p,
+                    token: member_token.clone(),
+                    enabled: true,
+                    disabled_at: None,
+                    managed: false,
+                    last: Instant::now(),
+                    pending_challenges,
+                },
+            );
+            return Ok(json!({
+                "agent_id": agent_id,
+                "token": member_token,
+                "challenges": challenges,
+            }));
+        }
         let (role, created) = self
             .tickets
             .get(token)
@@ -812,6 +1103,56 @@ impl Session {
                 .filter(|_| online);
             return Ok(json!({"online":online,"job":job}));
         }
+        // Allow standalone adversarial probes from enrolled open agents outside an active run
+        // to be explicitly logged and cryptographically rejected without touching victim reputation.
+        if self.active.is_none() && h.action == "review" {
+            m.authenticate(&member.p.public_key, &self.sid)?;
+            self.db.consume(&actor, &h.nonce)?;
+            let target = h.recipient.clone();
+            let before = self
+                .members
+                .contains_key(&target)
+                .then(|| self.db.get(&target).ok())
+                .flatten()
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null);
+            self.event(
+                "network",
+                json!({
+                    "actor": actor,
+                    "target": target,
+                    "message": m,
+                    "response": "no verified assignment receipt",
+                    "attribution": "unverified review claim",
+                    "before": before,
+                    "after": before,
+                }),
+            );
+            return Err(Invalid("no verified assignment receipt"));
+        }
+        if self.active.is_none() && h.action == "result" && actor != h.sender {
+            let target = h.sender.clone();
+            let before = self
+                .members
+                .contains_key(&target)
+                .then(|| self.db.get(&target).ok())
+                .flatten()
+                .map(|s| json!(s))
+                .unwrap_or(Value::Null);
+            self.event(
+                "network",
+                json!({
+                    "actor": actor,
+                    "target": target,
+                    "message": m,
+                    "response": "invalid authentication",
+                    "attribution": "unrecognized signer key (unknown attribution)",
+                    "before": before,
+                    "after": before,
+                }),
+            );
+            return Err(Invalid("invalid authentication"));
+        }
         let a = self
             .active
             .as_ref()
@@ -835,7 +1176,21 @@ impl Session {
             Err(_) => "storage failure",
         };
         let probe = job.as_ref().is_some_and(|j| j.task == "probe");
-        let entry = json!({"actor":actor,"target":target,"message":m,"response":response,"before":before,"after":self.db.get(target)?});
+        let attribution = match response {
+            "invalid authentication" => "unrecognized signer key (unknown attribution)",
+            "evidence failed verification" => "known enrolled account",
+            "no verified assignment receipt" => "unverified review claim",
+            _ => "authenticated member",
+        };
+        let entry = json!({
+            "actor": actor,
+            "target": target,
+            "message": m,
+            "response": response,
+            "attribution": attribution,
+            "before": before,
+            "after": self.db.get(target)?,
+        });
         self.event("network", entry);
         if probe
             && matches!(
@@ -993,6 +1348,7 @@ async fn create(State(h): State<Hub>, Json(options): Json<Empty>) -> Reply {
         db: Ledger::new().map_err(|_| deny("storage unavailable"))?,
         born: Instant::now(),
         tickets: HashMap::new(),
+        open_tickets: HashMap::new(),
         members: BTreeMap::new(),
         log: vec![],
         active: None,
@@ -1059,7 +1415,7 @@ async fn route(
     }
     let authorized = match op.as_str() {
         "control" => token == s.admin,
-        "enroll" => s.tickets.contains_key(token),
+        "enroll" => s.tickets.contains_key(token) || s.open_tickets.contains_key(token),
         "message" => s.members.values().any(|m| m.token == token),
         _ => false,
     };

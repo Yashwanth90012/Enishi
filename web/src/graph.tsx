@@ -25,8 +25,25 @@ const xy: Record<string, number[]> = {
   fan1: [10, 17],
   fan2: [90, 17],
 };
+export function displayName(
+  role: string,
+  agents?: Record<string, Data>,
+): string {
+  return agents?.[role]?.profile?.name || names[role] || role;
+}
+function nodePos(role: string, openIndex: number, openCount: number): number[] {
+  if (xy[role]) return xy[role];
+  const angle = -Math.PI / 2 + (openIndex * 2 * Math.PI) / Math.max(openCount, 1);
+  return [50 + Math.cos(angle) * 41, 50 + Math.sin(angle) * 39];
+}
 export function describe({ kind, detail: d }: EventRow) {
-  const who = names[d.role || d.actor || d.agent || d.profile?.id] || "Worker";
+  const who =
+    d.profile?.name ||
+    names[d.role || d.actor || d.agent || d.profile?.id] ||
+    d.role ||
+    d.actor ||
+    d.agent ||
+    "Worker";
   switch (kind) {
     case "started":
       return d.workflow.domain + " mission started";
@@ -255,9 +272,14 @@ export function Plot({
     ...Object.keys(workers).filter(
       (r) =>
         !base.includes(r) &&
-        (workers[r].state === "ONLINE" || attackers.includes(r)),
+        (workers[r].state === "ONLINE" ||
+          workers[r].open ||
+          attackers.includes(r)),
     ),
   ];
+  const openRoles = roles.filter((r) => !xy[r]);
+  const posOf = (r: string) =>
+    nodePos(r, openRoles.indexOf(r), openRoles.length);
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (e.key === "Escape") expand(false);
@@ -293,8 +315,8 @@ export function Plot({
           aria-hidden
         >
           {traffic.map((e) => {
-            const a = xy[e.detail.actor],
-              b = xy[e.detail.message.header.recipient];
+            const a = posOf(e.detail.actor),
+              b = posOf(e.detail.message.header.recipient);
             if (!a || !b) return null;
             const path =
               "M" +
@@ -334,26 +356,29 @@ export function Plot({
         {roles.map((role) => {
           const state = workers[role].state,
             agent = agents[role],
-            danger = attackers.includes(role);
+            danger = attackers.includes(role),
+            label = displayName(role, agents),
+            pt = posOf(role);
           return (
             <button
               key={role}
-              style={{ left: xy[role][0] + "%", top: xy[role][1] + "%" }}
+              style={{ left: pt[0] + "%", top: pt[1] + "%" }}
               className={
                 "node " +
                 state +
                 (danger ? " threat" : "") +
-                (!base.includes(role) ? " enemy" : "")
+                (!base.includes(role) ? " enemy" : "") +
+                (workers[role].open ? " openAgent" : "")
               }
               onClick={() => inspect(role)}
-              aria-label={"Inspect " + names[role]}
+              aria-label={"Inspect " + label}
             >
               <span className="nodeBody">
                 <Avatar role={role} threat={danger} />
                 <i />
               </span>
               <span className="tag">
-                {names[role]}
+                {label}
                 {agent && <b>{score(agent.reputation.score)}</b>}
               </span>
             </button>
@@ -511,7 +536,7 @@ export function Passport({
         <div className="foil">
           <Avatar role={role} threat={danger} />
           <div>
-            <h2>{names[role]}</h2>
+            <h2>{displayName(role, live.status!.agents)}</h2>
             <small>
               {w.state} {p && " · " + p.owner}
             </small>
@@ -524,6 +549,7 @@ export function Passport({
           <>
             <div className="pairs">
               {[
+                ["Key-bound ID", p.id],
                 ["Owner", p.owner],
                 ["Trust score", score(m.reputation.score)],
                 ["Permissions", p.permissions.join(", ") || "None"],

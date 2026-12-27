@@ -1467,6 +1467,78 @@ dialog code + h3 {
   color: var(--alert);
   font-weight: 650;
 }
+.portal {
+  padding: 22px 24px;
+}
+.portalHead {
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.portalHead a {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.portalCopy {
+  font-size: 13px;
+  margin: 8px 0 0;
+  max-width: 66ch;
+}
+.portalGrid {
+  margin-top: 16px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+.portalGrid h4 {
+  margin-top: 0;
+}
+.capChecks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 14px;
+}
+.capChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hair);
+  background: #17152a70;
+  font-size: 12px;
+  cursor: pointer;
+}
+.portalBtn {
+  height: 40px;
+  padding: 0 16px;
+}
+.portalWarn {
+  margin-top: 8px;
+  color: var(--gold);
+  font-size: 11px;
+}
+.portalEndpoints code {
+  display: block;
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+.attrNote {
+  font-size: 11px;
+  color: var(--blue);
+  margin-top: 3px;
+}
+.node.openAgent .nodeBody {
+  border-color: var(--gold);
+}
+@media (max-width: 720px) {
+  .portalGrid {
+    grid-template-columns: 1fr;
+  }
+}
 .old .packet,
 .old.broken {
   display: none;
