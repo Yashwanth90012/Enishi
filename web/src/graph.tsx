@@ -197,7 +197,19 @@ export function AiTrace({ events }: { events: EventRow[] }) {
                     </>
                   )}
                 </small>
-                <p className="aiSummary">{isErr ? d.reason : d.summary}</p>
+                <p className="aiSummary">
+                  {isErr
+                    ? d.reason
+                    : d.verified_summary || d.summary}
+                </p>
+                {!isErr && d.model_explanation && (
+                  <small className="unverifiedNote">
+                    <b>Unverified model note:</b> {d.model_explanation}
+                  </small>
+                )}
+                {!isErr && d.prose_warning && (
+                  <small className="proseWarn">{d.prose_warning}</small>
+                )}
               </div>
               <div className="discRight">
                 <span

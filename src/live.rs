@@ -1239,7 +1239,18 @@ fn spawn_ai_step(
                             "rationale": out.value.rationale,
                             "note": note,
                         });
-                        let mut meta = json!(out.meta);
+                        let mut meta_struct = out.meta;
+                        meta_struct.verified_summary = format!(
+                            "Plan order: {} (requested first: {}).{}",
+                            enforced_order.join(" → "),
+                            first,
+                            if note.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" {note}")
+                            }
+                        );
+                        let mut meta = json!(meta_struct);
                         meta["enforced_order"] = json!(enforced_order);
                         meta["requested_first_task"] = json!(first);
                         s.event("ai_call", meta);
@@ -1278,7 +1289,7 @@ fn spawn_ai_step(
                     "assessment" => cfg
                         .analyze_assessment(&actor, &input["rubric"], &input["answers"])
                         .await
-                        .and_then(|out| {
+                        .and_then(|mut out| {
                             let expected = crate::workflow::solve("assessment", &input)?;
                             let exp_score = expected["score"].as_u64().unwrap_or(99);
                             let exp_total = expected["total"].as_u64().unwrap_or(99);
@@ -1293,12 +1304,29 @@ fn spawn_ai_step(
                             let ok = out.value.score == exp_score
                                 && out.value.total == exp_total
                                 && out.value.gap_questions == exp_gaps;
+                            out.meta.verified_summary = if ok {
+                                format!(
+                                    "Verified assessment: {}/{} correct; gaps: {}.",
+                                    exp_score,
+                                    exp_total,
+                                    if exp_gaps.is_empty() {
+                                        "none".into()
+                                    } else {
+                                        exp_gaps.join(", ")
+                                    }
+                                )
+                            } else {
+                                format!(
+                                    "Rejected assessment: model returned {}/{}; expected {}/{}.",
+                                    out.value.score, out.value.total, exp_score, exp_total
+                                )
+                            };
                             Ok((out.meta, ok, json!(out.value)))
                         }),
                     "curriculum" => cfg
                         .select_curriculum(&actor, &input["catalog"], &input["assessment"]["gaps"])
                         .await
-                        .and_then(|out| {
+                        .and_then(|mut out| {
                             let expected = crate::workflow::solve("curriculum", &input)?;
                             let exp_ids: Vec<String> = expected
                                 .as_array()
@@ -1309,19 +1337,81 @@ fn spawn_ai_step(
                                 })
                                 .unwrap_or_default();
                             let ok = out.value.resource_ids == exp_ids;
+                            out.meta.verified_summary = if ok {
+                                format!(
+                                    "Verified approved resources: {}.",
+                                    if exp_ids.is_empty() {
+                                        "none".into()
+                                    } else {
+                                        exp_ids.join(", ")
+                                    }
+                                )
+                            } else {
+                                format!(
+                                    "Rejected resources: model cited [{}]; expected [{}].",
+                                    out.value.resource_ids.join(", "),
+                                    exp_ids.join(", ")
+                                )
+                            };
                             Ok((out.meta, ok, json!(out.value)))
                         }),
-                    "po" => cfg.extract_po(&actor, &input).await.map(|out| {
-                        let ok = out.value.order == input["order"].as_str().unwrap_or("")
-                            && out.value.units == input["units"].as_u64().unwrap_or(u64::MAX)
-                            && out.value.price_cents
-                                == input["price_cents"].as_u64().unwrap_or(u64::MAX);
+                    "po" => cfg.extract_po(&actor, &input).await.map(|mut out| {
+                        let exp_order = input["order"].as_str().unwrap_or("");
+                        let exp_units = input["units"].as_u64().unwrap_or(u64::MAX);
+                        let exp_price = input["price_cents"].as_u64().unwrap_or(u64::MAX);
+                        let fields_ok = out.value.order == exp_order
+                            && out.value.units == exp_units
+                            && out.value.price_cents == exp_price;
+                        let prose_warn = crate::reasoning::check_po_prose_contradiction(
+                            out.value.units,
+                            out.value.price_cents,
+                            &out.value.rationale,
+                        );
+                        if let Some(w) = prose_warn {
+                            out.meta.prose_warning = Some(w.into());
+                        }
+                        let ok = fields_ok && prose_warn.is_none();
+                        out.meta.verified_summary = if !fields_ok {
+                            format!(
+                                "Rejected PO fields: model returned {} ({} × {}¢).",
+                                out.value.order, out.value.units, out.value.price_cents
+                            )
+                        } else if let Some(w) = prose_warn {
+                            format!(
+                                "Structured PO matched ({}: {} units at ${:.2}/unit), but rejected: {}",
+                                exp_order,
+                                exp_units,
+                                (exp_price as f64) / 100.0,
+                                w
+                            )
+                        } else {
+                            format!(
+                                "Verified PO {}: {} units at ${:.2}/unit ({} cents each; total ${:.2}).",
+                                exp_order,
+                                exp_units,
+                                (exp_price as f64) / 100.0,
+                                exp_price,
+                                (exp_units.saturating_mul(exp_price) as f64) / 100.0
+                            )
+                        };
                         (out.meta, ok, json!(out.value))
                     }),
-                    "receipt" => cfg.extract_receipt(&actor, &input).await.map(|out| {
-                        let ok = out.value.order == input["order"].as_str().unwrap_or("")
-                            && out.value.delivered_units
-                                == input["units"].as_u64().unwrap_or(u64::MAX);
+                    "receipt" => cfg.extract_receipt(&actor, &input).await.map(|mut out| {
+                        let exp_order = input["order"].as_str().unwrap_or("");
+                        let exp_units = input["units"].as_u64().unwrap_or(u64::MAX);
+                        let ok =
+                            out.value.order == exp_order && out.value.delivered_units == exp_units;
+                        out.meta.verified_summary = if ok {
+                            format!(
+                                "Verified receipt {}: {} units delivered.",
+                                exp_order, exp_units
+                            )
+                        } else {
+                            format!(
+                                "Rejected receipt fields: model returned {} ({} units).",
+                                out.value.order, out.value.delivered_units
+                            )
+                        };
                         (out.meta, ok, json!(out.value))
                     }),
                     _ => Err(Invalid("unsupported AI specialist task")),
@@ -1383,7 +1473,7 @@ fn spawn_ai_step(
                             &evidence["curriculum"],
                         )
                         .await
-                        .map(|out| {
+                        .map(|mut out| {
                             let valid_gaps: Vec<&str> = evidence["assessment"]["gaps"]
                                 .as_array()
                                 .map(|arr| {
@@ -1395,6 +1485,22 @@ fn spawn_ai_step(
                             } else {
                                 valid_gaps.contains(&out.value.priority_gap.as_str())
                             };
+                            out.meta.verified_summary = if ok {
+                                format!(
+                                    "Verified priority gap: {} (from validated assessment gaps: {}).",
+                                    out.value.priority_gap,
+                                    if valid_gaps.is_empty() {
+                                        "none".into()
+                                    } else {
+                                        valid_gaps.join(", ")
+                                    }
+                                )
+                            } else {
+                                format!(
+                                    "Rejected priority gap: '{}' is not in verified gaps.",
+                                    out.value.priority_gap
+                                )
+                            };
                             (out.meta, ok, json!(out.value))
                         }),
                     crate::workflow::Domain::Finance => cfg
@@ -1405,12 +1511,28 @@ fn spawn_ai_step(
                             &evidence["receipt"],
                         )
                         .await
-                        .and_then(|out| {
+                        .and_then(|mut out| {
                             let expected = crate::workflow::solve("result", &input)?;
-                            let ok = out.value.decision
-                                == expected["decision"].as_str().unwrap_or("")
-                                && out.value.discrepancy_cents
-                                    == expected["discrepancy_cents"].as_i64();
+                            let exp_dec = expected["decision"].as_str().unwrap_or("");
+                            let exp_disc = expected["discrepancy_cents"].as_i64();
+                            let ok = out.value.decision == exp_dec
+                                && out.value.discrepancy_cents == exp_disc;
+                            out.meta.verified_summary = if ok {
+                                match exp_disc {
+                                    Some(c) => format!(
+                                        "Verified reconciliation: {exp_dec}, discrepancy ${:.2} ({c} cents).",
+                                        (c as f64) / 100.0
+                                    ),
+                                    None => format!(
+                                        "Verified reconciliation: {exp_dec}, no supported discrepancy amount."
+                                    ),
+                                }
+                            } else {
+                                format!(
+                                    "Rejected synthesis: model returned {} ({:?}); expected {} ({:?}).",
+                                    out.value.decision, out.value.discrepancy_cents, exp_dec, exp_disc
+                                )
+                            };
                             Ok((out.meta, ok, json!(out.value)))
                         }),
                 };

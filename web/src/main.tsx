@@ -233,8 +233,8 @@ function Result({ current }: { current: Data }) {
       )}
       {current.ai?.synthesis && (
         <div className="aiResultNote">
-          <span className="pill ok">
-            LIVE AI · {current.ai.provider} · {current.ai.model}
+          <span className="pill warn">
+            Unverified model note · {current.ai.provider} · {current.ai.model}
           </span>
           <p>
             {current.ai.synthesis.recommendation ||

@@ -1451,6 +1451,22 @@ dialog code + h3 {
   font-size: 12px;
   color: var(--paper);
 }
+.unverifiedNote {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--dim);
+  font-style: italic;
+}
+.unverifiedNote b {
+  color: var(--gold);
+  font-style: normal;
+}
+.proseWarn {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--alert);
+  font-weight: 650;
+}
 .old .packet,
 .old.broken {
   display: none;

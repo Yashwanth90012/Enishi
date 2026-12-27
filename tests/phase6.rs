@@ -295,3 +295,23 @@ async fn live_ai_workflow_rejects_hallucinated_score_via_mock() {
     }
     assert!(halted, "expected hallucinated specialist score to halt run");
 }
+
+#[test]
+fn unit_price_vs_total_price_prose_contradiction_rejected() {
+    use enishi::reasoning::check_po_prose_contradiction;
+    // Exact original Phase 6 Groq mistake: labeling unit price (1000 cents) as total price for 100 units.
+    let bad = "Order P-02 specifies 100 units at a total price of 1000 cents.";
+    assert!(check_po_prose_contradiction(100, 1000, bad).is_some());
+
+    let bad_dollars = "Order P-02 has 100 units with a total cost of $10.00.";
+    assert!(check_po_prose_contradiction(100, 1000, bad_dollars).is_some());
+
+    // Correct unit price phrasing passes.
+    let ok_unit = "Order P-02 specifies 100 units at 1000 cents each ($10.00/unit).";
+    assert!(check_po_prose_contradiction(100, 1000, ok_unit).is_none());
+
+    // Explicitly stating correct total (100000 cents / $1000.00) passes.
+    let ok_total =
+        "Order P-02 specifies 100 units at 1000 cents each, total price of 100000 cents.";
+    assert!(check_po_prose_contradiction(100, 1000, ok_total).is_none());
+}

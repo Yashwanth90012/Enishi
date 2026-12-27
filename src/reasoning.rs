@@ -58,7 +58,9 @@ pub struct AiCallMeta {
     pub completion_tokens: u64,
     pub total_tokens: u64,
     pub verified: bool,
-    pub summary: String,
+    pub verified_summary: String,
+    pub model_explanation: String,
+    pub prose_warning: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -328,7 +330,9 @@ impl ProviderConfig {
             completion_tokens: usage["completion_tokens"].as_u64().unwrap_or(0),
             total_tokens: usage["total_tokens"].as_u64().unwrap_or(0),
             verified: false,
-            summary: String::new(),
+            verified_summary: String::new(),
+            model_explanation: String::new(),
+            prose_warning: None,
         };
         Ok((content, meta))
     }
@@ -370,7 +374,16 @@ impl ProviderConfig {
             .await?;
         let value = CoordinatorPlan::parse(&raw, allowed_tasks)?;
         meta.verified = true;
-        meta.summary = value.rationale.clone();
+        meta.model_explanation = value.rationale.clone();
+        meta.verified_summary = format!(
+            "Requested first task: {} (capabilities: {})",
+            value.first_task,
+            if value.required_capabilities.is_empty() {
+                allowed_tasks.join(", ")
+            } else {
+                value.required_capabilities.join(", ")
+            }
+        );
         Ok(ProviderCallOutput { value, meta })
     }
 
@@ -406,7 +419,7 @@ impl ProviderConfig {
             })
             .await?;
         let value = AssessmentAnalysis::parse(&raw)?;
-        meta.summary = value.rationale.clone();
+        meta.model_explanation = value.rationale.clone();
         Ok(ProviderCallOutput { value, meta })
     }
 
@@ -440,7 +453,7 @@ impl ProviderConfig {
             })
             .await?;
         let value = CurriculumSelection::parse(&raw)?;
-        meta.summary = value.rationale.clone();
+        meta.model_explanation = value.rationale.clone();
         Ok(ProviderCallOutput { value, meta })
     }
 
@@ -475,7 +488,7 @@ impl ProviderConfig {
             })
             .await?;
         let value = PoAnalysis::parse(&raw)?;
-        meta.summary = value.rationale.clone();
+        meta.model_explanation = value.rationale.clone();
         Ok(ProviderCallOutput { value, meta })
     }
 
@@ -509,7 +522,7 @@ impl ProviderConfig {
             })
             .await?;
         let value = ReceiptAnalysis::parse(&raw)?;
-        meta.summary = value.rationale.clone();
+        meta.model_explanation = value.rationale.clone();
         Ok(ProviderCallOutput { value, meta })
     }
 
@@ -544,7 +557,7 @@ impl ProviderConfig {
             })
             .await?;
         let value = EducationSynthesis::parse(&raw)?;
-        meta.summary = value.recommendation.clone();
+        meta.model_explanation = value.recommendation.clone();
         Ok(ProviderCallOutput { value, meta })
     }
 
@@ -580,9 +593,35 @@ impl ProviderConfig {
             })
             .await?;
         let value = FinanceSynthesis::parse(&raw)?;
-        meta.summary = value.rationale.clone();
+        meta.model_explanation = value.rationale.clone();
         Ok(ProviderCallOutput { value, meta })
     }
+}
+
+/// Detects obvious unit-price vs total-price contradictions in free-text PO prose.
+/// For example, when units > 1 and prose claims "total price of <unit_price_cents>" instead of unit price.
+pub fn check_po_prose_contradiction(
+    units: u64,
+    price_cents: u64,
+    prose: &str,
+) -> Option<&'static str> {
+    if units <= 1 {
+        return None;
+    }
+    let lower = prose.to_ascii_lowercase();
+    let unit_str = price_cents.to_string();
+    let total_str = units.saturating_mul(price_cents).to_string();
+    let unit_dollars = format!("{:.2}", (price_cents as f64) / 100.0);
+    let total_dollars = format!("{:.2}", (units.saturating_mul(price_cents) as f64) / 100.0);
+    let claims_total_phrase = lower.contains("total price of")
+        || lower.contains("total cost of")
+        || lower.contains("total of");
+    let mentions_unit_amount = lower.contains(&unit_str) || lower.contains(&unit_dollars);
+    let mentions_total_amount = lower.contains(&total_str) || lower.contains(&total_dollars);
+    if claims_total_phrase && mentions_unit_amount && !mentions_total_amount {
+        return Some("Contradictory prose: model labeled unit price as total price.");
+    }
+    None
 }
 
 fn infer_provider_name(base_url: &str) -> String {
