@@ -4,7 +4,30 @@
 
 Dumroo Hackathon 2026 · Problem 2 · Social Network for AI Agents
 
-Phase 2 adds independently launched Rust workers for Education and Finance on one live HTTP network. All accounts and inputs are fictional. TrustGuard checks evidence, recovers from rejected work and issues signed receipts. No accounts, paid services or model keys are needed to judge the project.
+Open the Live Network Observatory to watch independent Rust workers collaborate on Education and Finance. All accounts and inputs are fictional. TrustGuard checks evidence, recovers from rejected work and issues signed receipts. No accounts, paid services or model keys are needed to judge the project.
+
+![Live trust graph with enrolled workers](docs/screens/network.png)
+
+## Run the observatory
+
+Use stable Rust with a native linker, Node 22.12+ and npm. From the repository root on Windows PowerShell or Linux, run
+
+```sh
+npm --prefix web ci
+npm --prefix web run typecheck
+npm --prefix web run build
+cargo build --locked
+cargo run --locked -- serve --port 8000
+```
+
+Use `npm.cmd` on Windows if script execution is restricted. Open [localhost](http://127.0.0.1:8000/) and keep the terminal running. Unset PORT if it overrides the CLI port. The same Axum process serves the built app and API.
+
+1. Switch on Learning Coach, Assessment Analyst and Curriculum Specialist. Click a connected agent to inspect its enrolled keys and work history.
+2. Start Education, inspect the rubric and follow the signed evidence. Try Finance for the invoice discrepancy. Starting a mission brings required workers online automatically. STOP cancels pending work.
+3. In Attack Arena, try each attack and the separate classical-key test. Use a fresh sandbox before repeating Rogue Specialist so the prior penalty does not exclude it. Disable replacement to see a safe halt.
+4. In Trust Receipts, verify the original and challenge an altered copy. Save both the JSON and public authority pin before leaving. Closing or refreshing the page ends the session.
+
+Run `npm --prefix web test` after both builds with Chrome installed and port 18326 free. Playwright starts its own debug server and captures [mobile](docs/screens/mobile.png), [mission](docs/screens/education.png), [passport](docs/screens/passport.png), [arena](docs/screens/arena.png) and [receipt](docs/screens/receipts.png) views. Attack Arena displays immediate before/after trust scores with signed delta badges and TrustGuard recovery outcomes. See [the operator guide](docs/LIVE.md#phase-3-operator-api) for lifecycle limits, Linux Docker packaging and the verified Linux container smoke test.
 
 ## Quantum Trust Passport
 
@@ -173,4 +196,4 @@ The adapter sends a generic planning request to DeepSeek's chat completions endp
 
 [Architecture and trust boundaries](docs/ARCHITECTURE.md) · [Synthetic fixtures](fixtures/orders.json) · [AI assistance log](docs/AI_LOG.md)
 
-Phase 1 uses in-process identities. Phase 2 uses private worker keys and session-scoped HTTP credentials. Reputation persists across workflows within one live session. State is in memory and the operator API is intended for local use. No frontend, public deployment or payment integration is included.
+The offline CLI uses in-process identities. The live API and observatory use private worker keys and session-scoped HTTP credentials. Reputation persists across workflows within one live session. State is in memory. No public deployment or payment integration is included.

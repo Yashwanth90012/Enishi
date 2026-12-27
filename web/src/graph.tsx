@@ -1,0 +1,412 @@
+import { useEffect, useState, useRef } from "react";
+import {
+  Activity,
+  ArrowUpRight,
+  ChevronDown,
+  Expand,
+  Shrink,
+  ShieldCheck,
+  X,
+  ScanLine,
+} from "lucide-react";
+import { Avatar, base, names, Instrument, Knot } from "./art";
+import { Live, EventRow, Data } from "./runtime";
+export const score = (n: number) => Number(n.toFixed(2));
+const xy: Record<string, number[]> = {
+  coach: [32, 21],
+  analyst: [14, 50],
+  specialist: [32, 79],
+  fin: [68, 21],
+  supply: [86, 50],
+  dock: [68, 79],
+  network: [50, 50],
+  rogue: [50, 12],
+  abacus: [50, 88],
+  fan1: [10, 17],
+  fan2: [90, 17],
+};
+export function describe({ kind, detail: d }: EventRow) {
+  const who = names[d.role || d.actor || d.agent || d.profile?.id] || "Worker";
+  switch (kind) {
+    case "started":
+      return d.workflow.domain + " mission started";
+    case "ONLINE":
+    case "OFFLINE":
+    case "FAILED":
+    case "ENROLLING":
+      return who + " · " + kind.toLowerCase();
+    case "assignment":
+      return who + " assigned " + d.task;
+    case "registration":
+      return who + " · both signatures verified";
+    case "network":
+      return (
+        who +
+        " · " +
+        d.message.header.action +
+        " · " +
+        d.response +
+        (d.response !== "accepted"
+          ? " · " +
+            names[d.target] +
+            " " +
+            score(d.before.score) +
+            " → " +
+            score(d.after.score)
+          : "")
+      );
+    case "verification":
+      return (
+        who +
+        " · " +
+        (d.accepted ? "verified" : "rejected") +
+        " · " +
+        score(d.before.score) +
+        " → " +
+        score(d.after.score)
+      );
+    case "recovery":
+      return "TrustGuard excluded " + names[d.excluded];
+    case "discovery":
+      return "Discovery · " + (names[d.selected] || "No eligible worker");
+    case "terminal":
+      return (
+        "Mission " + d.state + " · " + (d.result.decision || d.result.reason)
+      );
+    case "quantum":
+      return "Classical-only test · " + (d.accepted ? "accepted" : "rejected");
+    default:
+      return kind;
+  }
+}
+export function Timeline({
+  events,
+  title = "Network activity",
+}: {
+  events: EventRow[];
+  title?: string;
+}) {
+  const [all, setAll] = useState(false);
+  return (
+    <section className="glass timeline">
+      <div className="row">
+        <h3>
+          <Activity />
+          {title}
+        </h3>
+        <button
+          className="link"
+          onClick={() => setAll(!all)}
+          aria-expanded={all}
+        >
+          {events.length} events <ChevronDown className={all ? "flip" : ""} />
+        </button>
+      </div>
+      {!events.length ? (
+        <p className="empty">Waiting for the first agent to connect.</p>
+      ) : (
+        <div className={all ? "scroll tall" : "scroll"}>
+          {events
+            .slice()
+            .reverse()
+            .map((e) => (
+              <details key={e.hash} className={isThreat(e) ? "threat" : ""}>
+                <summary>
+                  <code>#{String(e.index + 1).padStart(3, "0")}</code>
+                  <i />
+                  {describe(e)}
+                  <ChevronDown />
+                </summary>
+                <pre>{JSON.stringify(e.detail, null, 2)}</pre>
+              </details>
+            ))}
+        </div>
+      )}
+    </section>
+  );
+}
+function isThreat(e: EventRow) {
+  return (
+    (e.kind === "network" && e.detail.response !== "accepted") ||
+    (e.kind === "verification" && !e.detail.accepted)
+  );
+}
+export function Plot({
+  live,
+  inspect,
+}: {
+  live: Live;
+  inspect: (r: string) => void;
+}) {
+  const [wide, expand] = useState(false);
+  const { events, status } = live;
+  const workers = status!.workers,
+    agents = status!.agents;
+  const connected = Object.values<Data>(workers).filter(
+    (w) => w.state === "ONLINE",
+  ).length;
+  const recent = events.slice(
+    events.findLastIndex((e) => e.kind === "started"),
+  );
+  const traffic = recent.filter((e) => e.kind === "network");
+  const attackers = events
+    .filter((e) => e.kind === "network" && isThreat(e))
+    .map((e) => e.detail.actor);
+  const roles = [
+    ...base,
+    ...Object.keys(workers).filter(
+      (r) =>
+        !base.includes(r) &&
+        (workers[r].state === "ONLINE" || attackers.includes(r)),
+    ),
+  ];
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (e.key === "Escape") expand(false);
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, []);
+  return (
+    <section className={"plot glass " + (wide ? "wide" : "")}>
+      <div className="row plotTitle">
+        <h3>
+          <ScanLine />
+          Live trust graph
+        </h3>
+        <button
+          className="icon"
+          title={wide ? "Collapse graph" : "Expand graph"}
+          aria-label={wide ? "Collapse graph" : "Expand graph"}
+          onClick={() => expand(!wide)}
+        >
+          {wide ? <Shrink /> : <Expand />}
+        </button>
+      </div>
+      <div className="field">
+        <Instrument />
+        <div className="hub" title="ENISHI network">
+          <Knot />
+        </div>
+        <svg
+          className="edges"
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          aria-hidden
+        >
+          {traffic.map((e) => {
+            const a = xy[e.detail.actor],
+              b = xy[e.detail.message.header.recipient];
+            if (!a || !b) return null;
+            const path =
+              "M" +
+              a.join(" ") +
+              " Q" +
+              ((a[0] + b[0]) / 2 + 6) +
+              " " +
+              ((a[1] + b[1]) / 2 - 7) +
+              " " +
+              b.join(" ");
+            return (
+              <g
+                key={e.hash}
+                className={
+                  (isThreat(e) ? "broken" : "sent") +
+                  (performance.now() - (e.arrived || 0) > 1300 ? " old" : "")
+                }
+              >
+                <path
+                  d={path}
+                  fill="none"
+                  vectorEffect="non-scaling-stroke"
+                  strokeWidth="1.6"
+                />
+                <path
+                  className="packet"
+                  d={path}
+                  fill="none"
+                  strokeWidth=".55"
+                  strokeLinecap="round"
+                  pathLength="100"
+                />
+              </g>
+            );
+          })}
+        </svg>
+        {roles.map((role) => {
+          const state = workers[role].state,
+            agent = agents[role],
+            danger = attackers.includes(role);
+          return (
+            <button
+              key={role}
+              style={{ left: xy[role][0] + "%", top: xy[role][1] + "%" }}
+              className={
+                "node " +
+                state +
+                (danger ? " threat" : "") +
+                (!base.includes(role) ? " enemy" : "")
+              }
+              onClick={() => inspect(role)}
+              aria-label={"Inspect " + names[role]}
+            >
+              <span className="nodeBody">
+                <Avatar role={role} threat={danger} />
+                <i />
+              </span>
+              <span className="tag">
+                {names[role]}
+                {agent && <b>{score(agent.reputation.score)}</b>}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="legend">
+        <span>
+          <i />
+          {connected} online
+        </span>
+        <span>
+          <i className="idle" />
+          Offline
+        </span>
+        <span>
+          <i className="wire" />
+          Signed message
+        </span>
+      </div>
+    </section>
+  );
+}
+export function Switch({ role, live }: { role: string; live: Live }) {
+  const state = live.status!.workers[role].state,
+    on = state === "ONLINE";
+  return (
+    <button
+      role="switch"
+      type="button"
+      className="switch"
+      aria-label={names[role]}
+      aria-checked={on}
+      disabled={
+        !!live.busy ||
+        state === "ENROLLING" ||
+        live.disconnected ||
+        (!on && live.status!.current?.state === "running")
+      }
+      onClick={() =>
+        live.act(role, async () => {
+          if (on) await live.cmd({ op: "switch", role, on: false });
+          else await live.enable([role]);
+        })
+      }
+    >
+      <span />
+    </button>
+  );
+}
+export function Passport({
+  role,
+  live,
+  close,
+}: {
+  role: string;
+  live: Live;
+  close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  const m = live.status!.agents[role],
+    w = live.status!.workers[role],
+    p = m?.profile;
+  const reg = live.events.findLast(
+    (e) => e.kind === "registration" && e.detail.profile.id === role,
+  );
+  const history = live.events.filter(
+    (e) => e.kind === "verification" && e.detail.agent === role,
+  );
+  const danger =
+    !base.includes(role) ||
+    live.events.some(
+      (e) => e.kind === "network" && isThreat(e) && e.detail.actor === role,
+    );
+  return (
+    <dialog
+      className="passport glass"
+      ref={dialog}
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === dialog.current) close();
+      }}
+    >
+      <div className="pad">
+        <div className="row">
+          <h3>
+            <ShieldCheck />
+            Quantum Trust Passport
+          </h3>
+          <button className="icon" onClick={close} aria-label="Close passport">
+            <X />
+          </button>
+        </div>
+        <div className="foil">
+          <Avatar role={role} threat={danger} />
+          <div>
+            <h2>{names[role]}</h2>
+            <small>
+              {w.state} {p && " · " + p.owner}
+            </small>
+          </div>
+          <Switch role={role} live={live} />
+        </div>
+        {m ? (
+          <>
+            <div className="pairs">
+              {[
+                ["Trust score", score(m.reputation.score)],
+                ["Capability", p.capabilities.join(", ") || "None"],
+                ["Permissions", p.permissions.join(", ") || "None"],
+                [
+                  "Last heartbeat",
+                  w.last
+                    ? new Date(w.last * 1000).toLocaleTimeString()
+                    : "Waiting",
+                ],
+                [
+                  "Ed25519",
+                  reg?.detail.ed25519 ? "Verified" : "Awaiting enrollment",
+                ],
+                [
+                  "ML-DSA-65",
+                  reg?.detail.ml_dsa_65 ? "Verified" : "Awaiting enrollment",
+                ],
+              ].map(([k, v]) => (
+                <div className="row" key={k}>
+                  <span>{k}</span>
+                  <b>{v}</b>
+                </div>
+              ))}
+            </div>
+            <p>Public fingerprint</p>
+            <code>{p.fingerprint}</code>
+            <h3>Verified work history</h3>
+            {history.map((e) => (
+              <p key={e.hash}>
+                {e.detail.task.split("/").pop()} · {describe(e)}
+              </p>
+            ))}
+            {!history.length && <p>No assessed work yet.</p>}
+          </>
+        ) : (
+          <p>
+            Switch on this worker to enroll its keys and request a signed
+            heartbeat.
+          </p>
+        )}
+      </div>
+    </dialog>
+  );
+}

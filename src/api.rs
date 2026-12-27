@@ -88,8 +88,17 @@ async fn agents(State(app): State<App>, Query(f): Query<Filter>) -> Response {
     Ok(Json(json!(app.find(&id)?.agents().map_err(internal)?)))
 }
 pub fn router() -> Router {
+    build(0)
+}
+fn build(port: u16) -> Router {
     let key = Arc::new(Passport::generate());
-    let live = crate::live::router(key.clone());
+    let live = crate::live::router(key.clone(), port);
+    if std::env::var("ENISHI_HOSTED").as_deref() == Ok("1") {
+        return live.route(
+            "/health",
+            get(|| async { Json(json!({"status":"ok","reasoning":"offline"})) }),
+        );
+    }
     Router::new()
         .route("/health", get(health))
         .route("/agents", get(agents))
@@ -105,8 +114,57 @@ pub fn router() -> Router {
         .merge(live)
 }
 pub async fn serve(port: u16) -> Result<()> {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    let port = std::env::var("PORT")
+        .ok()
+        .map(|p| p.parse::<u16>().map_err(|_| crate::Invalid("invalid PORT")))
+        .transpose()?
+        .unwrap_or(port);
+    let host = std::env::var("ENISHI_HOST").unwrap_or_else(|_| "127.0.0.1".into());
+    if !matches!(host.as_str(), "127.0.0.1" | "0.0.0.0") {
+        return Err(crate::Invalid("invalid bind host"));
+    }
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     tracing::info!(address=%listener.local_addr()?,"ENISHI live and offline API");
-    axum::serve(listener, router()).await?;
+    let app = build(listener.local_addr()?.port())
+        .route("/", get(|| asset("index.html".into())))
+        .route(
+            "/assets/{name}",
+            get(|Path(name): Path<String>| asset(name)),
+        );
+    axum::serve(listener, app).await?;
     Ok(())
+}
+
+async fn asset(name: String) -> std::result::Result<impl axum::response::IntoResponse, StatusCode> {
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let (file, mime) = if name == "index.html" {
+        ("web/dist/index.html".into(), "text/html; charset=utf-8")
+    } else {
+        let mime = match name.rsplit('.').next() {
+            Some("js") => "text/javascript",
+            Some("css") => "text/css",
+            Some("woff2") => "font/woff2",
+            _ => return Err(StatusCode::NOT_FOUND),
+        };
+        (format!("web/dist/assets/{name}"), mime)
+    };
+    let bytes = tokio::fs::read(file)
+        .await
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok((
+        [
+            ("content-type", mime),
+            ("x-content-type-options", "nosniff"),
+            (
+                "content-security-policy",
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
+            ),
+        ],
+        bytes,
+    ))
 }

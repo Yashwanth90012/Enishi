@@ -1,0 +1,2 @@
+# Live Network Observatory
+The operating surface is an astronomical instrument. A champagne mizuhiki knot anchors an orbital plot of sculpted miniature workers. Fixed rails show role controls and chronological evidence. Frosted aubergine (#17152A) controls frame porcelain (#F4F0E8) typography, champagne (#CBB790) controls, mineral blue (#8DAFC8) evidence, jade (#77BEA6) availability and vermilion (#E66D58) threats. Use locally bundled Manrope for controls and Newsreader for titles. Use vector motion only for real state changes. Collapse to a single column on phones.

@@ -1,0 +1,760 @@
+import { useState, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  Network,
+  Orbit,
+  ShieldAlert,
+  ScrollText,
+  RefreshCw,
+  ArrowRight,
+  ArrowUpRight,
+  ChevronRight,
+  Play,
+  Download,
+  ShieldCheck,
+  Users,
+  Square,
+  Glasses,
+  UserRoundX,
+  Fingerprint,
+  AudioLines,
+  X,
+  Copy,
+  BookOpen,
+  Landmark,
+  Radio,
+  Pause,
+} from "lucide-react";
+import { Knot, Avatar, edu, fin, names, base } from "./art";
+import { Plot, Passport, Switch, Timeline, describe } from "./graph";
+import { useLive, Live, Data, EventRow } from "./runtime";
+import "./style.css";
+
+const tabs = ["Network", "Live Mission", "Attack Arena", "Trust Receipts"];
+const icons = [Network, Orbit, ShieldAlert, ScrollText];
+const scenarios = [
+  ["Impostor", "impersonation", "A rogue key claims the coach identity."],
+  [
+    "Review Ring",
+    "fake-reviews",
+    "Two reviewers seek credit without evidence.",
+  ],
+  ["Rogue Specialist", "bad-work", "A trial analyst signs an incorrect score."],
+];
+const health = (l: Live, r: string) => l.status!.workers[r].state;
+function Roster({
+  live,
+  inspect,
+  go,
+}: {
+  live: Live;
+  inspect: (r: string) => void;
+  go: () => void;
+}) {
+  const additional = Object.keys(live.status!.workers).filter(
+    (r) =>
+      !base.includes(r) &&
+      (live.status!.agents[r] || health(live, r) !== "OFFLINE"),
+  );
+  return (
+    <aside className="glass panel roster">
+      <div className="row">
+        <h3>
+          <Users />
+          Agent controls
+        </h3>
+        <small>{Object.keys(live.status!.agents).length} enrolled</small>
+      </div>
+      {[edu, fin, additional].map(
+        (group, i) =>
+          group.length > 0 && (
+            <section key={i}>
+              <h4>{["Education", "Finance", "Arena"][i]}</h4>
+              {group.map((role) => {
+                const state = health(live, role);
+                return (
+                  <div className="worker" key={role}>
+                    <button className="identity" onClick={() => inspect(role)}>
+                      <Avatar role={role} />
+                      <span>
+                        {names[role]} <ArrowUpRight />
+                        <small className={state}>
+                          <i />
+                          {state.toLowerCase()}
+                        </small>
+                      </span>
+                    </button>
+                    <Switch role={role} live={live} />
+                  </div>
+                );
+              })}
+            </section>
+          ),
+      )}
+      <button className="primary" onClick={go}>
+        Open live mission
+        <ArrowRight />
+      </button>
+    </aside>
+  );
+}
+function money(cents: number) {
+  return (cents / 100).toLocaleString("en-US", {
+    style: "currency",
+    currency: "USD",
+  });
+}
+function Result({ current }: { current: Data }) {
+  const r = current.result;
+  return (
+    <div className="result" aria-live="polite">
+      <h3>
+        <Radio /> {current.workflow.domain} · {current.state}
+      </h3>
+      {current.state === "running" ? (
+        <p>
+          Awaiting {current.awaiting.map((s: string) => names[s]).join(", ")}
+        </p>
+      ) : r.reason ? (
+        <p>{r.reason}</p>
+      ) : r.decision === "learning-plan" ? (
+        <>
+          <h2>
+            {r.assessment.score} / {r.assessment.total} correct
+          </h2>
+          {r.steps.map((s: Data, i: number) => (
+            <div key={s.question}>
+              <b>
+                {s.question} · {r.assessment.gaps[i].misconception}
+              </b>
+              <p>
+                {s.resource} · {s.activity}
+              </p>
+            </div>
+          ))}
+        </>
+      ) : r.decision === "abstain" ? (
+        <p>
+          Abstained · {r.evidence.question} · {r.evidence.abstain}
+        </p>
+      ) : (
+        <p>
+          {r.decision} ·{" "}
+          {r.discrepancy_cents == null
+            ? "No supported amount"
+            : money(r.discrepancy_cents) + " discrepancy"}
+        </p>
+      )}
+    </div>
+  );
+}
+function Mission({
+  l,
+  start,
+}: {
+  l: Live;
+  start: (domain: string, c: string, probe?: string, recover?: boolean) => void;
+}) {
+  const [domain, choose] = useState("education"),
+    [fixture, pick] = useState("standard");
+  const school = l.catalog!.education,
+    finance = l.catalog!.finance[fixture],
+    ed = domain === "education";
+  const rows = ed ? school.answers : l.catalog!.finance;
+  return (
+    <aside className="glass panel">
+      <h3>
+        <Orbit />
+        Mission control
+      </h3>
+      <div className="seg">
+        {["education", "finance"].map((d, i) => (
+          <button
+            key={d}
+            aria-pressed={d === domain}
+            onClick={() => {
+              choose(d);
+              pick(i ? "mismatch" : "standard");
+            }}
+          >
+            {i ? <Landmark /> : <BookOpen />}
+            {d}
+          </button>
+        ))}
+      </div>
+      <label>
+        Fictional evidence
+        <select
+          aria-label="Fixture"
+          value={fixture}
+          onChange={(e) => pick(e.target.value)}
+        >
+          {Object.keys(rows).map((k) => (
+            <option key={k}>{k}</option>
+          ))}
+        </select>
+      </label>
+      {ed ? (
+        <>
+          <p>{school.learner}</p>
+          {school.rubric.map((q: Data, i: number) => (
+            <div className="source row" key={q.id}>
+              <span>
+                {q.id} · {q.prompt}
+              </span>
+              <b>{rows[fixture][i].join(" / ") || "Missing"}</b>
+            </div>
+          ))}
+          <details>
+            <summary>Approved curriculum</summary>
+            {school.catalog.map((item: Data) => (
+              <p key={item.resource}>
+                {item.resource} · {item.activity}
+              </p>
+            ))}
+          </details>
+        </>
+      ) : (
+        ["invoice", "po", "receipt"].map((k) => (
+          <div key={k} className="source row">
+            <span>{k.toUpperCase()}</span>
+            <b>
+              {finance[k]
+                ? finance[k].order +
+                  " · " +
+                  finance[k].units +
+                  " units" +
+                  (finance[k].price_cents
+                    ? " × " + money(finance[k].price_cents)
+                    : "")
+                : "Missing"}
+            </b>
+          </div>
+        ))
+      )}
+      <p>
+        Starts the {domain} team and checks the selected evidence. No paid
+        inference.
+      </p>
+      <button
+        className="primary"
+        disabled={
+          !!l.busy || l.disconnected || l.status!.current?.state === "running"
+        }
+        onClick={() => start(domain, fixture)}
+      >
+        <Play />
+        {l.busy === "start" ? "Connecting workers…" : "Start mission"}
+      </button>
+      {l.status!.current && <Result current={l.status!.current} />}
+    </aside>
+  );
+}
+function formatDelta(before: number, after: number) {
+  const diff = Number((after - before).toFixed(2));
+  if (diff < 0) return { label: String(diff), cls: "drop" };
+  if (diff > 0) return { label: "+" + diff, cls: "gain" };
+  return { label: "0 · unchanged", cls: "held" };
+}
+function Arena({
+  l,
+  start,
+}: {
+  l: Live;
+  start: (domain: string, c: string, probe?: string, recover?: boolean) => void;
+}) {
+  const [recover, change] = useState(true);
+  const lastStart = l.events.findLastIndex((e) => e.kind === "started");
+  const recent = lastStart >= 0 ? l.events.slice(lastStart) : [];
+  const incidents = recent.filter(
+    (e) => e.kind === "network" && e.detail.response !== "accepted",
+  );
+  const verifications = recent.filter(
+    (e) => e.kind === "verification" && !e.detail.accepted,
+  );
+  const recovery = recent.find((e) => e.kind === "recovery");
+  const replacement =
+    recovery &&
+    recent.find((e) => e.kind === "discovery" && e.index > recovery.index);
+  const test = l.events.findLast((e) => e.kind === "quantum")?.detail;
+  const locked =
+    !!l.busy || l.disconnected || l.status!.current?.state === "running";
+  return (
+    <aside className="glass panel arena">
+      <h3>
+        <ShieldAlert />
+        Attack scenarios
+      </h3>
+      <p>Each test starts real workers in this sandbox and runs Education.</p>
+      {(incidents.length > 0 || verifications.length > 0) && (
+        <div className="findings" aria-live="polite">
+          {incidents.map(({ hash, detail: d }) => {
+            const before = Number(d.before.score.toFixed(2));
+            const after = Number(d.after.score.toFixed(2));
+            const delta = formatDelta(before, after);
+            return (
+              <div className="findingRow" key={hash}>
+                <b>
+                  {names[d.actor]} · {d.response}
+                </b>
+                <div className="repOutcome">
+                  <span>
+                    {names[d.target]} trust · {before} → {after}
+                  </span>
+                  <span className={"delta " + delta.cls}>{delta.label}</span>
+                </div>
+              </div>
+            );
+          })}
+          {incidents.length === 0 &&
+            verifications.map(({ hash, detail: d }) => {
+              const before = Number(d.before.score.toFixed(2));
+              const after = Number(d.after.score.toFixed(2));
+              const delta = formatDelta(before, after);
+              return (
+                <div className="findingRow" key={hash}>
+                  <b>{names[d.agent]} · rejected</b>
+                  <div className="repOutcome">
+                    <span>
+                      {names[d.agent]} trust · {before} → {after}
+                    </span>
+                    <span className={"delta " + delta.cls}>{delta.label}</span>
+                  </div>
+                </div>
+              );
+            })}
+          {recovery && (
+            <small className="recoveryNote">
+              TrustGuard excluded {names[recovery.detail.excluded]}.{" "}
+              {replacement
+                ? replacement.detail.selected
+                  ? "Selected " + names[replacement.detail.selected] + "."
+                  : "No eligible replacement."
+                : "Seeking replacement…"}
+            </small>
+          )}
+        </div>
+      )}
+      {scenarios.map(([label, probe, copy], i) => {
+        const Icon = [Glasses, Users, UserRoundX][i];
+        return (
+          <div key={probe}>
+            <button
+              className="attack"
+              disabled={locked}
+              onClick={() => start("education", "standard", probe, recover)}
+            >
+              <Icon />
+              <span>
+                {label}
+                <small>{copy}</small>
+              </span>
+              <Play />
+            </button>
+            {i === 2 && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={recover}
+                  onChange={(e) => change(e.target.checked)}
+                />{" "}
+                Allow a replacement analyst
+              </label>
+            )}
+          </div>
+        );
+      })}
+      <h4>Quantum Passport</h4>
+      <button
+        className="attack"
+        disabled={locked}
+        onClick={() => l.act("quantum", () => l.cmd({ op: "quantum" }))}
+      >
+        <Fingerprint />
+        <span>
+          Classical key test
+          <small>Sign changed data with only the test Ed25519 key.</small>
+        </span>
+        <Play />
+      </button>
+      {test && (
+        <p className="response">
+          Ed25519 {test.ed25519 ? "passed" : "failed"} · ML-DSA-65{" "}
+          {test.ml_dsa_65 ? "passed" : "failed"} ·{" "}
+          {test.accepted ? "Accepted" : "Rejected"}
+        </p>
+      )}
+      {l.busy === "start" && <p>Connecting test workers…</p>}
+      {l.status!.current && <Result current={l.status!.current} />}
+    </aside>
+  );
+}
+function Receipts({ l }: { l: Live }) {
+  const runs = l.events
+    .filter(
+      (e) =>
+        e.kind === "started" &&
+        !(
+          l.status!.current?.state === "running" &&
+          e.detail.id === l.status!.current.id
+        ),
+    )
+    .reverse();
+  const [id, select] = useState(""),
+    [view, show] = useState<Data>(),
+    [validation, report] = useState<Data>();
+  const run = id || runs[0]?.detail.id;
+  useEffect(() => {
+    show(undefined);
+    report(undefined);
+    if (!run) return;
+    let keep = true;
+    void l
+      .cmd({ op: "receipt", run }, true)
+      .then((raw) => {
+        if (keep) show({ raw, ...JSON.parse(raw) });
+      })
+      .catch(() => {
+        if (keep) show({ error: true });
+      });
+    return () => {
+      keep = false;
+    };
+  }, [run]);
+  const verify = (tamper: boolean) =>
+    l.act("verify", async () =>
+      report(await l.cmd({ op: "verify", run, tamper })),
+    );
+  return (
+    <div className="receiptPage">
+      <aside className="glass panel">
+        <h3>
+          <ScrollText />
+          Mission archive
+        </h3>
+        <p>Signed receipts from this sandbox</p>
+        {runs.map((e) => (
+          <button
+            key={e.hash}
+            className="record"
+            aria-pressed={run === e.detail.id}
+            disabled={!!l.busy}
+            onClick={() => select(e.detail.id)}
+          >
+            <span>
+              {e.detail.workflow.domain} ·{" "}
+              {e.detail.probe || e.detail.workflow.case}
+              <code>{e.detail.id.slice(0, 12)}</code>
+            </span>
+            <ChevronRight />
+          </button>
+        ))}
+        {!runs.length && <p>Finish a mission to collect its signed receipt.</p>}
+        <h4>Local benchmark</h4>
+        <small>
+          Intel Core i5-10300H · Windows x64
+          <br />
+          Rust 1.101.0 · release · 500 samples per operation after 30 warmups
+        </small>
+        <table>
+          <thead>
+            <tr>
+              <th>Recorded µs</th>
+              <th>Median</th>
+              <th>p95</th>
+            </tr>
+          </thead>
+          <tbody>
+            {[
+              ["Key pair", "124.90", "199.00"],
+              ["Sign", "269.10", "649.30"],
+              ["Authenticate", "281.60", "323.90"],
+            ].map((row) => (
+              <tr key={row[0]}>
+                {row.map((x) => (
+                  <td key={x}>{x}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <small>Saved measurements from PASSPORT.md</small>
+      </aside>
+      <section className="glass panel document">
+        {view?.error ? (
+          <p role="alert">
+            Could not load the receipt. Reopen Trust Receipts to retry.
+          </p>
+        ) : view ? (
+          <>
+            <h3>
+              <ShieldCheck />
+              Signed Trust Receipt
+            </h3>
+            <code>{view.summary.id}</code>
+            <Result current={view.summary} />
+            <p>Algorithm policy · {view.signature.policy}</p>
+            <div className="tools">
+              <button
+                className="primary"
+                disabled={!!l.busy}
+                onClick={() => verify(false)}
+              >
+                Verify original
+              </button>
+              <button disabled={!!l.busy} onClick={() => verify(true)}>
+                <Copy />
+                Tamper with copy
+              </button>
+              <button onClick={() => l.download(run + ".json", view.raw)}>
+                <Download />
+                Download JSON
+              </button>
+              <button onClick={() => l.download(run + ".pub", l.authority)}>
+                Public pin
+              </button>
+            </div>
+            <p role="status">
+              {validation && validation.run === run
+                ? (validation.tampered ? "Modified copy" : "Original") +
+                  " · " +
+                  (validation.verified ? "Verified" : "Rejected")
+                : "Awaiting verification"}
+            </p>
+            <details>
+              <summary>Source evidence hashes</summary>
+              <pre>{JSON.stringify(view.summary.sources, null, 2)}</pre>
+            </details>
+            <details>
+              <summary>Hash chain · {view.events.length} events</summary>
+              {view.events.map((e: EventRow) => (
+                <p key={e.hash}>
+                  {describe(e)}
+                  <code>
+                    {e.previous} → {e.hash}
+                  </code>
+                </p>
+              ))}
+            </details>
+            <details>
+              <summary>Signature evidence</summary>
+              <pre>{JSON.stringify(view.signature, null, 2)}</pre>
+            </details>
+            <details>
+              <summary>Offline CLI verification</summary>
+              <p>
+                Place the separately trusted pin and the unchanged JSON in the
+                same folder.
+              </p>
+              <code>
+                enishi verify {run}.json --key (Get-Content -Raw .\\{run}.pub)
+              </code>
+            </details>
+          </>
+        ) : (
+          <div className="blank">
+            <Knot />
+            <h2>{run ? "Reading receipt…" : "No receipt selected"}</h2>
+            <p>
+              Terminal missions include the evidence, decisions and a signed
+              event chain.
+            </p>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function App() {
+  const l = useLive(),
+    [tab, go] = useState(0),
+    [inspect, pick] = useState(""),
+    [reduce, toggle] = useState(
+      matchMedia("(prefers-reduced-motion: reduce)").matches,
+    );
+  const running = l.status?.current?.state === "running";
+  const ready = l.status && l.catalog;
+  function start(
+    domain: string,
+    fixture: string,
+    probe?: string,
+    recover = true,
+  ) {
+    void l.act("start", async () => {
+      const roles = domain === "finance" ? [...fin] : [...edu];
+      if (probe === "impersonation") roles.push("rogue");
+      if (probe === "fake-reviews") roles.push("fan1", "fan2");
+      if (probe === "bad-work") {
+        if (l.status!.agents.abacus?.reputation.score < 40)
+          throw new Error(
+            "The rogue worker is below the trust floor. Use a new sandbox to retry.",
+          );
+        roles.push("abacus");
+        if (!recover) {
+          roles.splice(roles.indexOf("analyst"), 1);
+          if (l.status!.agents.analyst)
+            await l.cmd({ op: "switch", role: "analyst", on: false });
+        }
+      }
+      await l.enable(roles);
+      await l.cmd({ op: "start", workflow: { domain, case: fixture }, probe });
+    });
+  }
+  function reset() {
+    if (
+      ready &&
+      !confirm(
+        "Close this sandbox and discard its in-memory history? Download any receipts first.",
+      )
+    )
+      return;
+    pick("");
+    go(0);
+    l.reset();
+  }
+  const online = ready
+    ? Object.values<Data>(l.status!.workers).filter((x) => x.state === "ONLINE")
+        .length
+    : 0;
+  return (
+    <div className={reduce ? "reduced" : ""}>
+      <header>
+        <div className="bar">
+          <button
+            className="brand"
+            aria-label="ENISHI network"
+            onClick={() => go(0)}
+          >
+            <Knot />
+            ENISHI
+          </button>
+          <nav>
+            {tabs.map((label, i) => {
+              const Icon = icons[i];
+              return (
+                <button
+                  key={label}
+                  aria-current={tab === i ? "page" : undefined}
+                  onClick={() => go(i)}
+                >
+                  <Icon />
+                  {label}
+                </button>
+              );
+            })}
+          </nav>
+          <div className="headRight">
+            <span className="live">
+              <i />
+              {l.disconnected
+                ? "Disconnected"
+                : ready
+                  ? "Sandbox live"
+                  : "Connecting"}
+            </span>
+            <button
+              className="icon"
+              title="Reduced motion"
+              aria-label="Reduced motion"
+              aria-pressed={reduce}
+              onClick={() => toggle(!reduce)}
+            >
+              {reduce ? <Pause /> : <AudioLines />}
+            </button>
+          </div>
+        </div>
+      </header>
+      <main key={l.epoch}>
+        <div className="row heading">
+          <div>
+            <h1>
+              {
+                [
+                  "Network observatory",
+                  "Live mission",
+                  "Attack arena",
+                  "Trust receipts",
+                ][tab]
+              }
+            </h1>
+            <div className="meta">
+              {ready && (
+                <>
+                  <span>
+                    Sandbox <code>{l.id.slice(0, 8)}</code>
+                  </span>
+                  <span>Offline reasoning</span>
+                  <span>{online} online</span>
+                </>
+              )}
+            </div>
+          </div>
+          <div className="tools">
+            <button disabled={!!l.busy} onClick={reset}>
+              <RefreshCw />
+              New sandbox
+            </button>
+          </div>
+        </div>
+        {running && (
+          <div className="stopbar" role="status">
+            <span>
+              Mission active ·{" "}
+              {l
+                .status!.current.awaiting.map((r: string) => names[r])
+                .join(", ")}
+            </span>
+            <button onClick={() => l.stop(l.status!.current.id)}>
+              <Square />
+              STOP
+            </button>
+          </div>
+        )}
+        {l.error && (
+          <div className="problem" role="alert">
+            {l.error}
+            <button className="icon" aria-label="Dismiss" onClick={l.dismiss}>
+              <X />
+            </button>
+          </div>
+        )}
+        {!ready ? (
+          <div className="blank">
+            <Knot />
+            <h2>
+              {l.error ? "Sandbox unavailable" : "Opening isolated sandbox…"}
+            </h2>
+          </div>
+        ) : (
+          <>
+            {tab === 3 ? (
+              <Receipts l={l} />
+            ) : (
+              <div className="layout">
+                <Plot live={l} inspect={pick} />
+                <div className="rail" key={tab}>
+                  {tab === 0 ? (
+                    <Roster live={l} inspect={pick} go={() => go(1)} />
+                  ) : tab === 1 ? (
+                    <Mission l={l} start={start} />
+                  ) : (
+                    <Arena l={l} start={start} />
+                  )}
+                </div>
+                <Timeline
+                  title={tab === 2 ? "Incident timeline" : "Network activity"}
+                  events={l.events}
+                />
+              </div>
+            )}
+            {inspect && (
+              <Passport role={inspect} live={l} close={() => pick("")} />
+            )}
+          </>
+        )}
+      </main>
+    </div>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

@@ -108,7 +108,7 @@ Use a same-origin development proxy to 127.0.0.1. All live routes use POST and J
 
 | Endpoint | Authorization | Contract |
 |---|---|---|
-| /live | None | Send `{}`. Returns session (public ID), admin (secret) and authority (hybrid public pin). |
+| /live | None | Send `{}` for external workers or `{"browser":true}` for managed workers. Returns session (public ID), admin (secret) and authority (hybrid public pin). |
 | /live/{session}/control | Bearer admin | Send one operator command below. |
 | /live/{session}/enroll | Bearer ticket | Signed enrollment Message. Returns a worker-specific secret token. |
 | /live/{session}/message | Bearer worker token | Signed heartbeat, disconnect, discovery, review, evidence or final result. |
@@ -117,15 +117,24 @@ Each control request uses a JSON object with an op. No user-provided owner, arbi
 
 | Example body | Response and dashboard behavior |
 |---|---|
-| `{"op":"invite","role":"analyst"}` | Returns ticket. A local launcher must start the OS process. A browser cannot spawn a worker. |
+| `{"op":"invite","role":"analyst"}` | Returns an external worker ticket for the manual commands above. |
+| `{"op":"catalog"}` | Fixed role profiles, policy and fictional workflow fixtures. |
+| `{"op":"launch","role":"analyst"}` | Browser sessions only. Starts a fixed local child or re-enables the role. Poll until ONLINE before starting work. |
+| `{"op":"verify","run":"RUN_ID","tamper":true}` | Checks a copy with an altered result against the authority. Use false to check the original. Returns run, verified and tampered. |
+| `{"op":"quantum"}` | Runs the classical-only re-signing test with temporary test keys. Records the individual verification results. |
+| `{"op":"close"}` | Invalidates the session and reaps managed workers. |
 | `{"op":"status"}` | mode, reasoning, agents keyed by role, current and cursor. Each member has profile, enabled and reputation. |
 | `{"op":"events","from":0}` | Returns next and up to 64 ordered events. Advance from=next, not the status cursor. |
 | `{"op":"switch","role":"analyst","on":false}` | Revokes availability immediately. Setting true permits the next signed heartbeat to restore ONLINE. |
-| `{"op":"start","workflow":{"domain":"education","case":"standard"},"probe":"impersonation"}` | Returns id. Omit probe or choose impersonation or fake-reviews. Bad work is a real competing worker, not a response flag. |
+| `{"op":"start","workflow":{"domain":"education","case":"standard"},"probe":"impersonation"}` | Returns id. Omit probe or choose impersonation, fake-reviews or bad-work. The last option restricts the initial Education assessment pool to abacus. Verification and subsequent discovery use the usual rules. |
 | `{"op":"stop","run":"RUN_ID"}` | Returns status with current.state cancelled. Only the active ID is valid. |
 | `{"op":"receipt","run":"RUN_ID"}` | Terminal summary, events and signature. Save original JSON and pin authority separately. |
 
 Poll status and events every 500 ms. current is null initially, then contains id, workflow, state and awaiting for running work. Completed, halted and cancelled runs expose result. A completed abstention is a valid verified outcome. Render untrusted text as plain text. Phase 1 endpoints are separate and described in [API.md](API.md).
+
+Browser status also includes server_time and workers keyed by role. OFFLINE includes vacant slots and revoked workers. ENROLLING covers startup through the first signed heartbeat. ONLINE requires a current authenticated lease. FAILED signals managed process failure. Admin authorization lives in page memory. The launcher passes a separate single-use invitation through stdin to the current executable with fixed worker arguments and a cleared environment (except Windows SystemRoot). Worker keys are generated inside each child.
+
+The server limits creation to 16 sessions per minute, routes to 400 requests per second globally and 80 per second per session (HTTP 429). Capacity is 32 managed children across sessions and 20 launches per session. Managed startup has a 12-second deadline. OFF revokes access immediately and keeps the worker for up to 60 seconds for reconnection. A later launch can enroll a new key for that role. Role reputation remains scoped to the session. A two-second sweep expires browser sandboxes after 90 seconds without operator traffic. Closing the page sends a best-effort close request. Background tab throttling may also trigger expiry.
 
 ### Event and worker contracts
 
@@ -145,7 +154,34 @@ Workers use the Phase 1 Message header and payload with the mandatory [Quantum T
 ## Operational boundaries
 
 - One active workflow per sandbox, 24 archived runs, 16 concurrent sandbox slots. A session lasts at most one hour or 60,000 authorized requests. Ten workers polling every 350 ms can exhaust this sooner. The message event limit is 2,048. The maximum live request body is 16 KiB.
-- Single-use invitations expire after 120 seconds and cannot override the test owner, capabilities or permissions. A worker credential cannot act as admin. Use a fresh session to replace an exited process with a new key. Disabling access leaves the process polling without work. Enabling access cannot resurrect a dead process.
+- Single-use invitations expire after 120 seconds and cannot override the test owner, capabilities or permissions. A worker credential cannot act as admin. Use a fresh session to replace an exited external process with a new key.
 - Heartbeat lease 5 seconds, assignment deadline 15 seconds, client timeout 4 seconds, server handler timeout 5 seconds. Deadlines are evaluated on the next authenticated request. Timeouts halt safely. Verified bad work permits one retry excluding the failed worker.
 - The server, registry, verifier, fixed fictional fixtures and pinned receipt authority are trusted. A worker private key never goes to the server. HTTP is local plaintext. Do not publish this service. Open session creation and finite in-memory capacity assume a trusted machine.
 - Education uses deterministic exact-answer scoring and approved misconception mappings from [education.json](../fixtures/education.json). Missing or conflicting responses abstain. Finance retains the original integer-cent verifier. There are no real records, financial operations or live model calls.
+
+## Offline verification
+
+Save the JSON and public authority file. Keep a trusted copy of the original pin separately. If an attacker can replace both downloads, checking one against the other gives no independent assurance. Replace RUN_ID with the actual filename stem.
+
+```powershell
+.\target\debug\enishi.exe verify RUN_ID.json --key (Get-Content -Raw .\RUN_ID.pub)
+```
+
+```sh
+./target/debug/enishi verify RUN_ID.json --key "$(cat RUN_ID.pub)"
+```
+
+## Linux container and hosting
+
+```sh
+docker build -t enishi-observatory:phase3 .
+docker run --rm --init --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=512 --memory=1g -p 127.0.0.1:8080:8000 enishi-observatory:phase3
+```
+
+Open http://127.0.0.1:8080 locally. The image sets ENISHI_HOST=0.0.0.0 inside the container, PORT=8000 and ENISHI_HOSTED=1 to omit the legacy unscoped demo routes. It needs no model credentials. The executable must be allowed to spawn workers and reach its own loopback interface.
+
+For a private judge environment, terminate HTTPS at an authenticated reverse proxy, keep the backend private, limit traffic per client and disable request body and authorization logging. Serve assets and API from one origin. Keep a single warm instance. A restart loses sessions and rotates the authority. Scale-to-zero cold starts can exceed the browser's 8.5-second timeout. Wait for /health before opening the sandbox. Shared capacity limits do not provide protection against unrestricted public traffic.
+
+### Verified Linux smoke test
+
+`enishi-observatory:phase3` (`135MB`, non-root uid `65534`) passed a local container smoke test on `127.0.0.1:18400:8000`: `/health` returned `200`, same-origin `/` HTML and bundled JS/CSS assets served with `x-content-type-options: nosniff` and CSP, hosted mode returned `404` for legacy `/runs`, launching Education spawned 3 real Linux workers (`1 → 4` `enishi` processes in `/proc`), the mission completed `1/3` with `learning-plan`, receipt verification returned `original=True` / `tampered=False`, the classical-only quantum check returned `ed25519=True` / `ml_dsa_65=False` / `accepted=False`, and closing the session reaped all workers back to `1` process.

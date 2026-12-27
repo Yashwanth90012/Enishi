@@ -1,5 +1,18 @@
 # AI assistance log
 
+## Phase 3 (Live Network Observatory)
+
+Codex started Phase 3, building the React/TypeScript/Vite operator interface (`web/`), the `src/launcher.rs` worker process manager, same-origin static serving with CSP and `nosniff` headers in `src/api.rs`, the isolated classical-only compromise demo in `src/passport.rs`, `DESIGN.md`, `PRODUCT.md`, `Dockerfile`, `.dockerignore`, and the Playwright suite (`web/tests/`). Codex stopped at its usage limit with uncommitted changes and an initial `enishi-observatory:phase3` Docker image.
+
+Antigravity took over the working tree without resetting or discarding uncommitted files:
+
+- Verified no ENISHI server or stale Docker build containers were running.
+- Reviewed the rendered screenshots and frontend code, then made targeted refinements: added signed reputation-delta badges (`-16.67`, `0 · unchanged`, etc.) and verification-rejection fallback rows in Attack Arena (`web/src/main.tsx`), matched threat-state avatar rendering inside the Quantum Trust Passport dialog (`web/src/graph.tsx`), and added refined finding-row styling and a subtle live status beacon animation respecting reduced motion (`web/src/style.css`).
+- Rebuilt the frontend (`npm run typecheck && npm run build`: 270.15 kB JS, 22.78 kB CSS, locally bundled Manrope/Newsreader woff2 fonts) and ran `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --locked --bin enishi`, and `cargo test --locked` — **27 passed, 0 failed** (12 unit, 1 api, 9 arena, 1 cli, 4 live).
+- Ran the full Playwright browser suite (`npx playwright test --reporter=list`) — **4 passed, 0 failed** (`inspect.spec.ts` + 3 tests in `judge.spec.ts`), covering worker process spawn/cleanup on Windows, Education and Finance missions, abstentions, STOP cancellation, all three attacks with TrustGuard exclusion and safe halt, Quantum Passport classical-only rejection, Trust Receipts verify/tamper/download with offline CLI verification, session isolation, mobile 390px layout, and refreshed screenshots in `docs/screens/`.
+- Rebuilt the Linux Docker image (`enishi-observatory:phase3`, `135MB`, image `ff06dd57348d`) so it includes the updated UI, and executed a real container smoke test against `127.0.0.1:18400:8000`: verified non-root uid `65534`, `/health` 200 (`offline`), same-origin `/` HTML + JS/CSS assets with `nosniff` and CSP headers, hosted mode returning `404` on `/runs`, 3 real Linux worker processes spawned (`enishi` process count `1 → 4`), Education `standard` completing with `learning-plan` (`1/3`), receipt verification (`original=True`, `tampered=False`), Quantum classical-only demo (`ed25519=True`, `ml_dsa_65=False`, `accepted=False`), and clean session-close worker reaping (`4 → 1`). The smoke-test container was stopped and removed.
+- No remote push, public deployment, or paid model call was performed.
+
 ## Quantum Trust Passport
 
 Codex reviewed published advisories and the registry, pinned libcrux-ml-dsa 0.0.13 and updated the Ed25519 dependency chain after the first OSV query flagged curve25519-dalek 4.1.4. The final scan and its remaining informational finding are in [PASSPORT.md](PASSPORT.md).

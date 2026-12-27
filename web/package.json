@@ -1,0 +1,28 @@
+{
+  "private": true,
+  "name": "enishi-observatory",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "dev": "vite",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "lucide-react": "^0.563.0",
+    "@fontsource-variable/manrope": "^5.2.0",
+    "@fontsource-variable/newsreader": "^5.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/node": "^24",
+    "vite": "^6.4.0",
+    "typescript": "^5.9.0",
+    "@playwright/test": "^1.57.0",
+    "prettier": "^3.7.0"
+  }
+}

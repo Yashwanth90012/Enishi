@@ -1,0 +1,2 @@
+# ENISHI
+Hackathon judges operate an isolated, fictional agent network in a browser. They connect workers, inspect passports, compare Education and Finance evidence, stop work, exercise attacks and verify receipts. The Rust service owns every decision and process state. The React operator interface must be usable with a keyboard, on mobile and with reduced motion. Reasoning is deterministic offline. No real data or payments.

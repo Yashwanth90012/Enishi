@@ -3,6 +3,7 @@ pub mod api;
 pub mod coordinator;
 pub mod discovery;
 pub mod identity;
+mod launcher;
 pub mod live;
 pub mod passport;
 pub mod reasoning;

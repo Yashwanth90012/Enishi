@@ -94,6 +94,12 @@ impl Passport {
     }
 }
 pub(crate) fn verify(pin: &str, domain: &str, data: &impl Serialize, proof: &Proof) -> Result<()> {
+    match checks(pin, domain, data, proof)? {
+        (true, true) => Ok(()),
+        _ => Err(bad()),
+    }
+}
+fn checks(pin: &str, domain: &str, data: &impl Serialize, proof: &Proof) -> Result<(bool, bool)> {
     if proof.policy != POLICY {
         return Err(bad());
     }
@@ -108,8 +114,35 @@ pub(crate) fn verify(pin: &str, domain: &str, data: &impl Serialize, proof: &Pro
     let classical = ed25519_dalek::Signature::from_bytes(&decode(&proof.ed25519)?);
     let quantum = pq::MLDSA65Signature::new(decode(&proof.ml_dsa_65)?);
     let bytes = canonical(domain, pin, data);
-    ed.verify_strict(&bytes, &classical).map_err(|_| bad())?;
-    pq::verify(&key, &bytes, b"", &quantum).map_err(|_| bad())
+    Ok((
+        ed.verify_strict(&bytes, &classical).is_ok(),
+        pq::verify(&key, &bytes, b"", &quantum).is_ok(),
+    ))
+}
+
+// Isolated fixture only. Never sign caller-supplied data with an enrolled key.
+pub(crate) fn classical_demo() -> Result<serde_json::Value> {
+    let signer = Passport::generate();
+    let mut m = crate::identity::Message::new(
+        &signer,
+        "test",
+        "coach",
+        "trial",
+        "read:assessment",
+        serde_json::json!({"score":1}),
+    );
+    m.payload = serde_json::json!({"score":3});
+    m.header.payload_hash = hash(&m.payload);
+    m.signature.ed25519 = hex::encode(
+        signer
+            .ed
+            .sign(&canonical(MESSAGE, signer.public(), &m.header))
+            .to_bytes(),
+    );
+    let (ed, pq) = checks(signer.public(), MESSAGE, &m.header, &m.signature)?;
+    Ok(
+        serde_json::json!({"ed25519":ed,"ml_dsa_65":pq,"accepted":m.authenticate(signer.public(),"trial").is_ok()}),
+    )
 }
 
 #[cfg(test)]

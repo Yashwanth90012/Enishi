@@ -1,4 +1,3 @@
-use crate::passport::Passport;
 use crate::{
     Invalid, Result, discovery,
     identity::*,
@@ -6,6 +5,10 @@ use crate::{
     registry::Profile,
     reputation::Ledger,
     workflow::Workflow,
+};
+use crate::{
+    launcher::{ROLES, Rate, Worker},
+    passport::Passport,
 };
 use axum::{
     Json, Router,
@@ -22,6 +25,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tokio::sync::Semaphore;
 
 pub fn profile(role: &str, key: String) -> Result<Profile> {
     let (name, skills): (&str, &[&str]) = match role {
@@ -64,6 +68,16 @@ pub struct Job {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 enum Control {
+    Launch {
+        role: String,
+    },
+    Verify {
+        run: String,
+        tamper: bool,
+    },
+    Quantum,
+    Close,
+    Catalog,
     Invite {
         role: String,
     },
@@ -93,6 +107,8 @@ struct Member {
     token: String,
     last: Instant,
     enabled: bool,
+    disabled_at: Option<Instant>,
+    managed: bool,
 }
 struct Active {
     id: String,
@@ -104,6 +120,7 @@ struct Active {
     jobs: BTreeMap<String, Job>,
     deadline: Instant,
     initial: Value,
+    trial: bool,
 }
 struct Session {
     sid: String,
@@ -118,6 +135,16 @@ struct Session {
     archive: BTreeMap<String, Receipt>,
     key: Arc<Passport>,
     budget: u32,
+    browser: bool,
+    port: u16,
+    pool: Arc<Semaphore>,
+    children: BTreeMap<String, Worker>,
+    failed: BTreeSet<String>,
+    last_control: Instant,
+    rate: Rate,
+    closed: bool,
+    heartbeat: BTreeMap<String, u64>,
+    launches: u32,
 }
 impl Session {
     fn event(&mut self, kind: &str, data: Value) {
@@ -140,7 +167,36 @@ impl Session {
             );
         }
     }
+    fn expired(&self) -> bool {
+        self.closed
+            || self.budget == 0
+            || self.born.elapsed() > Duration::from_secs(3600)
+            || (self.browser && self.last_control.elapsed() > Duration::from_secs(90))
+    }
     fn tick(&mut self) -> Result<()> {
+        // Heartbeats do not extend a disabled process's idle lease.
+        self.children.retain(|role, _| {
+            self.members
+                .get(role)
+                .and_then(|m| m.disabled_at)
+                .is_none_or(|t| t.elapsed() < Duration::from_secs(60))
+        });
+        let mut dead = vec![];
+        for (role, child) in &mut self.children {
+            if child.failed(!self.heartbeat.contains_key(role)) {
+                dead.push(role.clone())
+            }
+        }
+        for role in dead {
+            self.children.remove(&role);
+            self.tickets.retain(|_, (id, _)| *id != role);
+            if self.members.contains_key(&role) {
+                self.connect(&role, false, "process exited");
+            }
+            self.event("FAILED", json!({"role":role}));
+            self.failed.insert(role);
+        }
+
         let stale: Vec<_> = self
             .members
             .iter()
@@ -166,12 +222,98 @@ impl Session {
                 json!({"id":a.id,"workflow":a.workflow,"state":"running","awaiting":a.jobs.keys().collect::<Vec<_>>()})
             }
         };
-        Ok(
-            json!({"mode":"live-http","reasoning":"offline","agents":self.snapshot()?,"current":current,"cursor":self.log.len()}),
-        )
+        let mut result = json!({"mode":"live-http","reasoning":"offline","agents":self.snapshot()?,"current":current,"cursor":self.log.len()});
+        if self.browser {
+            let mut states = json!({});
+            for id in ROLES {
+                let member = self.members.get(id);
+                let state = if self.failed.contains(id) {
+                    "FAILED"
+                } else if member.is_some_and(|m| m.p.available) {
+                    "ONLINE"
+                } else if self.children.contains_key(id)
+                    && member.is_none_or(|m| m.enabled)
+                    && self
+                        .heartbeat
+                        .get(id)
+                        .is_none_or(|t| now().saturating_sub(*t) < 6)
+                {
+                    "ENROLLING"
+                } else {
+                    "OFFLINE"
+                };
+                states[id] = json!({"state":state,"last":self.heartbeat.get(id),"managed":self.children.contains_key(id)});
+            }
+            result["workers"] = states;
+            result["server_time"] = json!(now());
+        }
+        Ok(result)
     }
     fn control(&mut self, c: Control) -> Result<Value> {
         match c {
+            Control::Close => {
+                self.closed = true;
+                self.children.clear();
+                Ok(json!({"closed":true}))
+            }
+            Control::Catalog => {
+                let mut roles = json!({});
+                for role in ROLES {
+                    let p = profile(role, String::new())?;
+                    roles[role] = json!({"name":p.name,"capabilities":p.capabilities});
+                }
+                Ok(json!({"roles":roles,"policy":crate::passport::POLICY,
+                 "education":serde_json::from_str::<Value>(include_str!("../fixtures/education.json"))?,
+                 "finance":serde_json::from_str::<Value>(include_str!("../fixtures/orders.json"))?}))
+            }
+            Control::Quantum => {
+                let test = crate::passport::classical_demo()?;
+                self.event("quantum", test.clone());
+                Ok(test)
+            }
+            Control::Verify { run, tamper } => {
+                let mut copy = self
+                    .archive
+                    .get(&run)
+                    .ok_or(Invalid("receipt unavailable"))?
+                    .clone();
+                if tamper {
+                    copy.summary["result"] = json!({"decision":"altered"})
+                }
+                let verified = copy.verify(self.key.public()).is_ok();
+                Ok(json!({"verified":verified,"tampered":tamper,"run":run}))
+            }
+            Control::Launch { role } => {
+                if !self.browser || !ROLES.contains(&role.as_str()) || self.active.is_some() {
+                    return Err(Invalid("Cannot launch this worker now"));
+                }
+                if self.children.contains_key(&role)
+                    || self.members.get(&role).is_some_and(|m| !m.managed)
+                        && !self.failed.contains(&role)
+                {
+                    if let Some(m) = self.members.get_mut(&role) {
+                        m.enabled = true;
+                        m.disabled_at = None;
+                    }
+                    return self.status();
+                }
+                if self.launches >= 20 {
+                    return Err(Invalid("Launch limit reached"));
+                }
+                self.launches += 1;
+                let ticket = id();
+                let worker =
+                    Worker::launch(self.pool.clone(), self.port, &self.sid, &role, &ticket)?;
+                self.members.remove(&role);
+                self.heartbeat.remove(&role);
+                self.failed.remove(&role);
+                self.tickets.retain(|_, (r, _)| r != &role);
+                self.tickets.insert(ticket, (role.clone(), Instant::now()));
+                self.children.insert(role.clone(), worker);
+                self.event("ENROLLING", json!({"role":role}));
+                self.status()
+            }
+
             Control::Status => self.status(),
             Control::Events { from } => {
                 let from = from.min(self.log.len());
@@ -180,7 +322,10 @@ impl Session {
             }
             Control::Invite { role } => {
                 profile(&role, String::new())?;
-                if self.members.contains_key(&role) || self.active.is_some() {
+                if self.children.contains_key(&role)
+                    || self.members.contains_key(&role)
+                    || self.active.is_some()
+                {
                     return Err(Invalid("role occupied or run active"));
                 }
                 let ticket = id();
@@ -189,11 +334,22 @@ impl Session {
                 Ok(json!({"ticket":ticket}))
             }
             Control::Switch { role, on } => {
+                if on
+                    && !self.children.contains_key(&role)
+                    && self.members.get(&role).is_some_and(|m| m.managed)
+                {
+                    return self.control(Control::Launch { role });
+                }
                 let member = self
                     .members
                     .get_mut(&role)
                     .ok_or(Invalid("unknown member"))?;
                 member.enabled = on;
+                if on {
+                    member.disabled_at = None;
+                } else {
+                    member.disabled_at.get_or_insert_with(Instant::now);
+                }
                 if !on {
                     self.connect(&role, false, "operator revoked access")
                 }
@@ -244,13 +400,19 @@ impl Session {
         m.authenticate(key, &self.sid)?;
         self.tickets.remove(token);
         let token = id();
-        self.event("registration", json!({"profile":p,"message":m}));
+        self.event(
+            "registration",
+            json!({"profile":p,"message":m,"ed25519":true,"ml_dsa_65":true}),
+        );
+        let managed = self.children.contains_key(&role);
         self.members.insert(
             role,
             Member {
                 p,
                 token: token.clone(),
                 enabled: true,
+                disabled_at: None,
+                managed,
                 last: Instant::now(),
             },
         );
@@ -263,6 +425,16 @@ impl Session {
         }
         let leader = w.leader();
         let actors: &[&str] = match probe.as_deref() {
+            Some("bad-work") if w.domain == crate::workflow::Domain::Education => {
+                if !self.members.get("abacus").is_some_and(|m| m.p.available)
+                    || self.db.get("abacus")?.score < 40.
+                {
+                    return Err(Invalid(
+                        "Trial worker unavailable or penalized. Start a fresh sandbox.",
+                    ));
+                }
+                &[]
+            }
             None => &[],
             Some("impersonation") => &["rogue"],
             Some("fake-reviews") => &["fan1", "fan2"],
@@ -303,6 +475,7 @@ impl Session {
             jobs,
             deadline: deadline(),
             initial,
+            trial: probe.as_deref() == Some("bad-work"),
         });
         if actors.is_empty() {
             self.advance()?
@@ -331,6 +504,14 @@ impl Session {
     fn roster(&self) -> Result<Vec<(Profile, f64)>> {
         self.members
             .values()
+            // A trial limits only the first assessment search. Recovery sees the full roster.
+            .filter(|m| {
+                !self
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.trial && a.step == 0 && a.excluded.is_empty())
+                    || m.p.id == "abacus"
+            })
             .map(|m| Ok((m.p.clone(), self.db.get(&m.p.id)?.score)))
             .collect()
     }
@@ -389,6 +570,7 @@ impl Session {
             } else {
                 "signed heartbeat"
             };
+            self.heartbeat.insert(actor.clone(), now());
             self.connect(&actor, online, reason);
             let job = self
                 .active
@@ -534,6 +716,10 @@ fn deadline() -> Instant {
 }
 #[derive(Clone)]
 struct Hub {
+    pool: Arc<Semaphore>,
+    port: u16,
+    creation: Arc<Mutex<Rate>>,
+    requests: Arc<Mutex<Rate>>,
     sessions: Arc<Mutex<HashMap<String, Arc<Mutex<Session>>>>>,
     key: Arc<Passport>,
 }
@@ -541,9 +727,12 @@ type Reply = std::result::Result<Json<Value>, (StatusCode, Json<Value>)>;
 fn deny(reason: &str) -> (StatusCode, Json<Value>) {
     (StatusCode::FORBIDDEN, Json(json!({"error":reason})))
 }
-async fn create(State(h): State<Hub>, Json(_): Json<Empty>) -> Reply {
+async fn create(State(h): State<Hub>, Json(options): Json<Empty>) -> Reply {
+    if !h.creation.lock().unwrap().allow(16, 60) {
+        return Err(limited());
+    }
     let mut sessions = h.sessions.lock().unwrap();
-    sessions.retain(|_, s| s.lock().unwrap().born.elapsed() < Duration::from_secs(3600));
+    sessions.retain(|_, s| !s.lock().unwrap().expired());
     if sessions.len() >= 16 {
         return Err(deny("session capacity reached"));
     }
@@ -562,6 +751,16 @@ async fn create(State(h): State<Hub>, Json(_): Json<Empty>) -> Reply {
         archive: BTreeMap::new(),
         key: h.key.clone(),
         budget: 60000,
+        browser: options.browser,
+        port: h.port,
+        pool: h.pool.clone(),
+        children: BTreeMap::new(),
+        failed: BTreeSet::new(),
+        last_control: Instant::now(),
+        closed: false,
+        rate: Rate::default(),
+        heartbeat: BTreeMap::new(),
+        launches: 0,
     };
     sessions.insert(sid.clone(), Arc::new(Mutex::new(session)));
     Ok(Json(
@@ -570,13 +769,26 @@ async fn create(State(h): State<Hub>, Json(_): Json<Empty>) -> Reply {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Empty {}
+struct Empty {
+    #[serde(default)]
+    browser: bool,
+}
+fn limited() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({"error":"Request limit reached. Retry shortly."})),
+    )
+}
+
 async fn route(
     State(h): State<Hub>,
     Path((sid, op)): Path<(String, String)>,
     headers: HeaderMap,
     Json(crate::wire::Unique(data)): Json<crate::wire::Unique>,
 ) -> Reply {
+    if !h.requests.lock().unwrap().allow(400, 1) {
+        return Err(limited());
+    }
     let token = headers
         .get("authorization")
         .and_then(|s| s.to_str().ok())
@@ -590,7 +802,7 @@ async fn route(
         .cloned()
         .ok_or(deny("unauthorized"))?;
     let mut s = session.lock().unwrap();
-    if s.born.elapsed() > Duration::from_secs(3600) || s.budget == 0 {
+    if s.expired() {
         return Err(deny("session expired"));
     }
     let authorized = match op.as_str() {
@@ -601,6 +813,12 @@ async fn route(
     };
     if !authorized {
         return Err(deny("unauthorized"));
+    }
+    if !s.rate.allow(80, 1) {
+        return Err(limited());
+    }
+    if op == "control" {
+        s.last_control = Instant::now()
     }
     s.budget -= 1;
     s.tick().map_err(|_| deny("storage failure"))?;
@@ -629,14 +847,36 @@ async fn limit(req: axum::extract::Request, next: Next) -> Response {
         .insert("cache-control", "no-store".parse().unwrap());
     r
 }
-pub fn router(key: Arc<Passport>) -> Router {
+pub fn router(key: Arc<Passport>, port: u16) -> Router {
+    let hub = Hub {
+        sessions: Default::default(),
+        key,
+        port,
+        pool: Arc::new(Semaphore::new(32)),
+        creation: Default::default(),
+        requests: Default::default(),
+    };
+    if port != 0 {
+        let sessions = Arc::downgrade(&hub.sessions);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let Some(map) = sessions.upgrade() else { break };
+                map.lock().unwrap().retain(|_, s| {
+                    let mut s = s.lock().unwrap();
+                    if s.expired() {
+                        return false;
+                    }
+                    s.tick().is_ok()
+                });
+            }
+        });
+    }
+
     Router::new()
         .route("/live", post(create))
         .route("/live/{sid}/{op}", post(route))
         .layer(DefaultBodyLimit::max(16384))
         .layer(middleware::from_fn(limit))
-        .with_state(Hub {
-            sessions: Default::default(),
-            key,
-        })
+        .with_state(hub)
 }
