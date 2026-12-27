@@ -6,6 +6,17 @@ Dumroo Hackathon 2026 · Problem 2 · Social Network for AI Agents
 
 Phase 2 adds independently launched Rust workers for Education and Finance on one live HTTP network. All accounts and inputs are fictional. TrustGuard checks evidence, recovers from rejected work and issues signed receipts. No accounts, paid services or model keys are needed to judge the project.
 
+## Quantum Trust Passport
+
+Every agent message and Trust Receipt requires **Ed25519 + ML-DSA-65** over the same domain-separated bytes. Enrollment pins both keys and the required policy. The verifier rejects classical-only artifacts, including older receipts. Generate fresh receipts with the commands below.
+
+The [passport specification and measurements](docs/PASSPORT.md) cover the fixed protocol, advisory review, dependency versions and security limits. The classical-key compromise test uses a synthetic test signer. No quantum attack was performed and no FIPS certification is claimed.
+
+```sh
+cargo test --locked passport
+cargo run --locked --release --example passport_bench
+```
+
 ## Live demo on Windows
 
 Use two PowerShell 7 terminals in the repository root. See [the live runtime guide](docs/LIVE.md) for Linux, individual worker commands, session authorization, STOP, safe halt and the Phase 3 dashboard API. Setup instructions for Rust are below.
@@ -64,7 +75,7 @@ Every run gets independent keys, nonces, IDs and an in-memory SQLite database. O
 
 ### Verify an exported receipt
 
-The CLI prints the receipt path and public key. From the same directory, verify the latest CLI receipt using its independently stored public key.
+The CLI prints the paths to the receipt and its hybrid public pin. From the same directory, verify the latest CLI receipt using its independently stored public key.
 
 PowerShell
 
@@ -79,7 +90,7 @@ Linux
 cargo run --locked -- verify "$(ls -t receipts/*.json | head -1)"
 ```
 
-For an air-gapped verification use the built binary directly, for example `./target/debug/enishi verify receipt.json --key PUBLIC_HEX`. On Windows use `.\target\debug\enishi.exe`. Replace PUBLIC_HEX with the issuer key obtained independently. Local CLI pins live in `.enishi/<run-id>.pub`. Keep them separate from untrusted receipts. Changing the result or an event in a copy should cause a nonzero verification exit. JSON indentation is immaterial.
+For an air-gapped verification use the built binary directly, for example `./target/debug/enishi verify receipt.json --key HYBRID_PIN`. On Windows use `.\target\debug\enishi.exe`. Replace HYBRID_PIN with the issuer key obtained independently. Local CLI pins live in `.enishi/<run-id>.pub`. Keep them separate from untrusted receipts. Changing the result or an event in a copy should cause a nonzero verification exit. JSON indentation is immaterial.
 
 ## Setup from scratch
 

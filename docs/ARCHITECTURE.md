@@ -2,7 +2,7 @@
 
 ## Phase 2 live runtime
 
-The [live protocol](LIVE.md) is mounted alongside the original routes. Each worker process generates a key and submits its signed public profile. The server retains public keys, checks one-use grants and issues only role-scoped work. The server signing key is separate from worker keys.
+The [live protocol](LIVE.md) is mounted alongside the original routes. Each worker process generates a hybrid key pair and submits its signed public profile. The server retains public keys, checks one-use grants and issues only role-scoped work. The server signing key is separate from worker keys.
 
 The session mutex protects job ownership, run state, SQLite commits and event recording. Role and task scopes are checked under this lock. A run identifier prefixes each scored task in the shared session ledger. The server accepts one workflow at a time. STOP freezes the active run under the same lock. Presence events can continue independently.
 
@@ -18,7 +18,7 @@ The following sections describe the original in-process mode only.
 
 The CLI and Axum server both use the same coordinator. A run owns a registry, a SQLite in-memory ledger, active tool assignments, verified evidence, an ordered log and a cancellation token. Actors communicate through the in-process signed message dispatcher. No public endpoint accepts arbitrary tool calls.
 
-1. Enrollment creates independent Ed25519 keys and test owners. Registry lookup uses enrollment ID. Display names may collide. Fingerprints are SHA-256 of the JSON-encoded lowercase hex public key.
+1. Enrollment creates independent Ed25519 and ML-DSA-65 keys and test owners. Registry lookup uses enrollment ID. Display names may collide. Fingerprints are SHA-256 of the JSON-encoded hybrid public pin.
 2. Finance takes a constrained plan. The offline planner checks PO first. A DeepSeek plan can reverse that order. The coordinator always requires both checks.
 3. Discovery filters by exclusion list, capability, exact tool grant, availability and minimum score of 40. Highest score wins, then lowest enrollment ID. Bad-work enrolls an additional worker that wins the initial tie. Discovery has no malicious-worker exception.
 4. Finance signs a task request. The recipient gets a run-scoped assignment only after validation. The worker returns signed evidence. Finance reconciles only verified values and submits its signed result to its own inbox for independent checking.
@@ -43,7 +43,7 @@ The run mutex serializes the status check, authentication, database write and ev
 
 ## Trust Receipt
 
-Each event links to the prior SHA-256 digest, beginning with the literal genesis. The digest covers the serialized array of index, previous digest, kind and detail. The authority signs the serialized array of enishi/v1, summary and events. The signed summary includes source hashes, results, attempts and reputation history.
+Each event links to the prior SHA-256 digest, beginning with the literal genesis. The digest covers the serialized array of index, previous digest, kind and detail. The authority signs the summary and events with both keys using the [v2 receipt domain](PASSPORT.md). The signed summary includes source hashes, results, attempts and reputation history.
 
 The offline verifier checks the externally pinned authority signature, source hashes, event chain and terminal result. It also checks historical message signatures, distinguishes the intentional forged attempt, replays nonce checks and recomputes scored transitions from fixture evidence. It does not reject a historical signature solely because its original deadline has since passed.
 

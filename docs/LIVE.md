@@ -1,6 +1,6 @@
 # Live HTTP runtime and Phase 3 contract
 
-The live runtime uses separate OS processes. The server owns enrollment grants, public profiles, a per-session SQLite ledger, assignments and the receipt authority. Each worker owns its own Ed25519 signing key in memory. The Learning Coach and Finance worker rank available partners locally. The server recomputes that ranking before granting tool access. All reasoning here is deterministic and labeled offline. No model is called.
+The live runtime uses separate OS processes. The server owns enrollment grants, public profiles, a per-session SQLite ledger, assignments and the receipt authority. Each worker owns its own Ed25519 and ML-DSA-65 signing keys in memory. The Learning Coach and Finance worker rank available partners locally. The server recomputes that ranking before granting tool access. All reasoning here is deterministic and labeled offline. No model is called.
 
 ## Windows judge walkthrough
 
@@ -108,7 +108,7 @@ Use a same-origin development proxy to 127.0.0.1. All live routes use POST and J
 
 | Endpoint | Authorization | Contract |
 |---|---|---|
-| /live | None | Send `{}`. Returns session (public ID), admin (secret) and authority (public hex signing key). |
+| /live | None | Send `{}`. Returns session (public ID), admin (secret) and authority (hybrid public pin). |
 | /live/{session}/control | Bearer admin | Send one operator command below. |
 | /live/{session}/enroll | Bearer ticket | Signed enrollment Message. Returns a worker-specific secret token. |
 | /live/{session}/message | Bearer worker token | Signed heartbeat, disconnect, discovery, review, evidence or final result. |
@@ -140,7 +140,7 @@ Session events contain index, previous, kind, detail and hash. Registration incl
 | rogue | No evidence permissions. Uses its own key to claim the workflow leader. |
 | fan1, fan2 | Signed reviews only. No scoring authority. |
 
-Workers use the Phase 1 Message header, payload and signature encoding. Enrollment signs the exact server-defined profile, with role as sender and network as recipient. Enrollment, heartbeat and disconnect use the session ID as header.run. Heartbeats sign null, returning online and a nullable job with run, task, action, recipient and input. Workers sign their answer with that job's run, recipient and action. The server enforces assigned actor, permissions, freshness, nonce uniqueness and task. It independently recomputes discovery and evidence. No task result is accepted after cancellation.
+Workers use the Phase 1 Message header and payload with the mandatory [Quantum Trust Passport v2](PASSPORT.md) signature object. Enrollment signs the exact server-defined profile, with role as sender and network as recipient. Enrollment, heartbeat and disconnect use the session ID as header.run. Heartbeats sign null, returning online and a nullable job with run, task, action, recipient and input. Workers sign their answer with that job's run, recipient and action. The server enforces assigned actor, permissions, freshness, nonce uniqueness and task. It independently recomputes discovery and evidence. No task result is accepted after cancellation.
 
 ## Operational boundaries
 

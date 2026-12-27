@@ -1,5 +1,13 @@
 # AI assistance log
 
+## Quantum Trust Passport
+
+Codex reviewed published advisories and the registry, pinned libcrux-ml-dsa 0.0.13 and updated the Ed25519 dependency chain after the first OSV query flagged curve25519-dalek 4.1.4. The final scan and its remaining informational finding are in [PASSPORT.md](PASSPORT.md).
+
+Codex migrated the two runtimes and receipt authority to a mandatory dual-signature format. A first migration script stopped on the Unicode project name under Windows' default text encoding. It was rerun with UTF-8. Intermediate builds caught an incomplete module migration and an incorrect binary import. These were fixed before the final locked build. Existing test fixtures now use hybrid signers.
+
+The final Windows suite passed 27 tests with zero failures. The ten-worker walkthrough exported five hybrid receipts that passed CLI verification. A saved classical-only receipt was rejected. Formatting and Clippy passed. Codex ran the optimized benchmark with 500 samples per operation. The simulated compromise used a test key only. No quantum hardware, model call, deployment or remote push was involved.
+
 ## Phase 2
 
 Codex inspected checkpoint b78eeb7 and reran its 17 tests before editing. It extended Axum with scoped sessions, added the Rust worker CLI, fictional Education rubric, live verification and polling, wrote the PowerShell launcher, and exercised worker processes on Windows. Phase 1 test files were left in place.

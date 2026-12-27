@@ -6,7 +6,7 @@ Base URL `http://127.0.0.1:8000`. Use JSON with Content-Type application/json fo
 
 | Method and path | Success | Meaning |
 |---|---|---|
-| GET /health | 200 | Object with status, mode and authority (server public key in hex). Pin it before collecting receipts. |
+| GET /health | 200 | Object with status, mode and authority (server hybrid public pin). Pin it before collecting receipts. |
 | POST /runs | 202 | Returns `{"id":"<32 hex characters>"}`. Starts a background run. |
 | GET /agents?run={id} | 200 | Array of profile, reputation and history objects for this run. Missing run query returns 400. |
 | GET /runs/{id} | 200 | Summary described below. |
