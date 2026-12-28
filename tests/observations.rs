@@ -49,26 +49,33 @@ async fn loopback_planner_must_ground_fused_graph_in_registry_and_intent() {
  let user:Value=serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
  assert!(user["registry"].is_array());
  assert_eq!(user["fictional_input"],json!([4,3,4]));
- let pipeline=match user["task"].as_str().unwrap(){
-    "Deduplicate then sum the readings"=>json!(["numbers.unique","numbers.sum"]),
-    "Sort then count"=>json!(["numbers.count","numbers.sort"]),
-    _=>json!(["numbers.distinct-count"])
+ let graph=match user["task"].as_str().unwrap(){
+    "Deduplicate then sum the readings"=>json!({"supported":true,"pipeline":["numbers.unique","numbers.sum"],"reject_reason":"","clarification":""}),
+    "Sort then count"=>json!({"supported":true,"pipeline":["numbers.count","numbers.sort"],"reject_reason":"","clarification":""}),
+    _=>json!({"supported":true,"pipeline":["numbers.distinct-count"],"reject_reason":"","clarification":""})
  };
- let graph=json!({"pipeline":pipeline});
  Json(json!({"choices":[{"finish_reason":"stop","message":{"content":graph.to_string()}}]}))
  }));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let series = Series::new("Count distinct samples".into(), json!([4, 3, 4])).unwrap();
     let registry = json!([{"id":"test-42","online":true,"verified":["numbers.distinct-count"],"grants":["read:numbers.distinct-count"]}]);
     assert!(cfg.observation_plan(&series, &json!([])).await.is_err());
-    let (plan, meta) = cfg.observation_plan(&series, &registry).await.unwrap();
+    let enishi::reasoning::ObservationPlanResult::Planned { steps: plan, meta } =
+        cfg.observation_plan(&series, &registry).await.unwrap()
+    else {
+        panic!("expected planned result");
+    };
     assert_eq!(plan.len(), 1);
     assert_eq!(series.steps.len(), 2);
     assert_eq!(meta.provider, "MockProvider");
     let other = Series::new("Sum samples".into(), json!([4, 3, 4])).unwrap();
     assert!(cfg.observation_plan(&other, &registry).await.is_err());
     let chain = Series::new("Deduplicate then sum the readings".into(), json!([4, 3, 4])).unwrap();
-    let (steps, _) = cfg.observation_plan(&chain, &registry).await.unwrap();
+    let enishi::reasoning::ObservationPlanResult::Planned { steps, .. } =
+        cfg.observation_plan(&chain, &registry).await.unwrap()
+    else {
+        panic!("expected chained plan");
+    };
     assert_eq!(steps[0].source, "evidence");
     assert_eq!(steps[1].source, "numbers.unique");
     let order = Series::new("Sort then count".into(), json!([4, 3, 4])).unwrap();
@@ -91,7 +98,7 @@ async fn one_planning_call_two_signed_workers_and_independent_receipt() {
     let mock=Router::new().route("/chat/completions",post(|Json(req):Json<Value>|async move{
         let user:Value=serde_json::from_str(req["messages"][1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(user["registry"].as_array().unwrap().len(),2);
-        let plan=json!({"pipeline":["numbers.unique","numbers.sum"]});
+        let plan=json!({"supported":true,"pipeline":["numbers.unique","numbers.sum"],"reject_reason":"","clarification":""});
         Json(json!({"choices":[{"finish_reason":"stop","message":{"content":plan.to_string()}}]}))
     }));
     let model = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });

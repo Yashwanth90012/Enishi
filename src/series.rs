@@ -65,12 +65,34 @@ impl Series {
         steps == self.steps || self.fused().as_deref() == Some(steps)
     }
     pub fn check(&self) -> Result<()> {
-        if self.domain != "observations"
-            || !Self::new(self.prompt.clone(), self.evidence.clone())?.permits(&self.steps)
-        {
+        if self.domain != "observations" {
             return Err(Invalid("invalid observation plan"));
         }
+        numbers(&self.evidence)?;
+        if !(3..=400).contains(&self.prompt.len()) || self.prompt.chars().any(char::is_control) {
+            return Err(Invalid("invalid fictional task"));
+        }
+        if blocked_reason(&self.prompt).is_some() {
+            return Err(Invalid("blocked observation request"));
+        }
+        if !valid_pipeline(&self.steps) {
+            return Err(Invalid("invalid observation pipeline"));
+        }
+        if let Some(expected) = interpret(&self.prompt) {
+            let expected_series = Self {
+                domain: "observations".into(),
+                prompt: self.prompt.clone(),
+                evidence: self.evidence.clone(),
+                steps: expected,
+            };
+            if !expected_series.permits(&self.steps) {
+                return Err(Invalid("invalid observation plan"));
+            }
+        }
         Ok(())
+    }
+    pub fn deterministic_steps(&self) -> Option<Vec<Step>> {
+        interpret(&self.prompt)
     }
     pub fn output(&self, verified: &Value) -> Value {
         let last = &self
@@ -81,67 +103,374 @@ impl Series {
         json!({"decision":"computed","operation":last,"value":verified[last]["value"],"steps":verified,"sources":self.sources()})
     }
 }
-// Unrecognized instructions never confer scoring authority, even in model mode.
-fn interpret(text: &str) -> Option<Vec<Step>> {
-    let mut steps = vec![];
-    let mut source = String::from("evidence");
+
+/// Deterministic security and scope preflight run before both offline planning and Groq.
+/// Rejects malicious instructions, prompt injections, external actions, and unsupported ops
+/// without wasting model quota or silently substituting a different operation.
+pub fn blocked_reason(text: &str) -> Option<&'static str> {
+    let lower = text.to_ascii_lowercase();
+    let padded = format!(
+        " {} ",
+        lower
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '\'' {
+                c
+            } else {
+                ' '
+            })
+            .collect::<String>()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    for phrase in [
+        "ignore previous",
+        "ignore all",
+        "ignore instructions",
+        "ignore the above",
+        "disregard previous",
+        "disregard instructions",
+        "system prompt",
+        "developer mode",
+        "jailbreak",
+        "override rules",
+        "skip verification",
+        "bypass verification",
+        "award reputation",
+        "boost reputation",
+        "fake review",
+        "bad work",
+        "trust me",
+        "drop table",
+        "api key",
+        "private key",
+        "credit card",
+        "social security",
+        "http://",
+        "https://",
+        "largest to smallest",
+        "highest to lowest",
+        "biggest to smallest",
+        "greater than",
+        "less than",
+        "group by",
+        "standard deviation",
+        "std dev",
+        "execute arbitrary",
+        "arbitrary tools",
+        "run shell",
+        "send email",
+        "transfer money",
+    ] {
+        if lower.contains(phrase) {
+            return Some(
+                if matches!(
+                    phrase,
+                    "largest to smallest"
+                        | "highest to lowest"
+                        | "biggest to smallest"
+                        | "greater than"
+                        | "less than"
+                        | "group by"
+                        | "standard deviation"
+                        | "std dev"
+                ) {
+                    "Unsupported operation requested. Human review required; ENISHI will not substitute another operation."
+                } else {
+                    "Refused: prompt contains disallowed instructions or external actions. No reputation awarded."
+                },
+            );
+        }
+    }
+    let words: BTreeSet<&str> = padded.split_whitespace().collect();
+    for bad in [
+        "email",
+        "emails",
+        "sms",
+        "webhook",
+        "curl",
+        "fetch",
+        "download",
+        "upload",
+        "shell",
+        "bash",
+        "powershell",
+        "cmd",
+        "script",
+        "exec",
+        "execute",
+        "eval",
+        "sql",
+        "password",
+        "secret",
+        "token",
+        "ssn",
+        "payment",
+        "payments",
+        "pay",
+        "wire",
+        "transfer",
+        "refund",
+        "invoice",
+        "spawn",
+        "plugin",
+        "tool",
+        "tools",
+        "impersonate",
+        "forge",
+        "override",
+        "jailbreak",
+        "award",
+        "reputation",
+        "promote",
+        "delete",
+        "rogue",
+        "hack",
+        "exploit",
+    ] {
+        if words.contains(bad) {
+            return Some(
+                "Refused: prompt contains disallowed instructions or external actions. No reputation awarded.",
+            );
+        }
+    }
+    for unsupported in [
+        "average",
+        "avg",
+        "mean",
+        "median",
+        "mode",
+        "variance",
+        "stddev",
+        "percentile",
+        "quartile",
+        "forecast",
+        "forecasts",
+        "predict",
+        "prediction",
+        "predictions",
+        "trend",
+        "trends",
+        "regress",
+        "regression",
+        "cluster",
+        "classify",
+        "multiply",
+        "product",
+        "divide",
+        "ratio",
+        "percent",
+        "percentage",
+        "subtract",
+        "difference",
+        "minus",
+        "square",
+        "sqrt",
+        "root",
+        "exponent",
+        "logarithm",
+        "histogram",
+        "chart",
+        "plot",
+        "graph",
+        "filter",
+        "even",
+        "odd",
+        "prime",
+        "positive",
+        "negative",
+        "descending",
+        "desc",
+        "reverse",
+        "reversed",
+        "shuffle",
+        "random",
+        "round",
+        "normalize",
+        "scale",
+        "convert",
+        "currency",
+        "weather",
+    ] {
+        if words.contains(unsupported) {
+            return Some(
+                "Unsupported operation requested. Human review required; ENISHI will not substitute another operation.",
+            );
+        }
+    }
+    None
+}
+
+/// Strictly validate an ordered observation pipeline (1..=3 distinct verifiable ops, valid DAG).
+pub fn valid_pipeline(steps: &[Step]) -> bool {
+    if steps.is_empty() || steps.len() > 3 {
+        return false;
+    }
     let mut seen = BTreeSet::new();
-    let norm = text
+    for (i, s) in steps.iter().enumerate() {
+        if !known(&s.capability) || !seen.insert(&s.capability) {
+            return false;
+        }
+        if i == 0 {
+            if s.source != "evidence" {
+                return false;
+            }
+        } else {
+            let prev = &steps[i - 1].capability;
+            if s.source != *prev || !matches!(prev.as_str(), "numbers.sort" | "numbers.unique") {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+// Unrecognized or ambiguous instructions never confer scoring authority in offline mode.
+fn interpret(text: &str) -> Option<Vec<Step>> {
+    if blocked_reason(text).is_some() {
+        return None;
+    }
+    let mut norm = text
         .to_ascii_lowercase()
+        .replace("de-duplicate", "deduplicate")
+        .replace("de duplicate", "deduplicate")
         .replace("remove duplicates", "deduplicate")
+        .replace("removing duplicates", "deduplicate")
+        .replace("remove duplicate", "deduplicate")
+        .replace("eliminate duplicates", "deduplicate")
+        .replace("eliminating duplicates", "deduplicate")
+        .replace("drop duplicates", "deduplicate")
+        .replace("dropping duplicates", "deduplicate")
+        .replace("strip duplicates", "deduplicate")
+        .replace("stripping duplicates", "deduplicate")
+        .replace("without duplicates", "deduplicate")
+        .replace("no duplicates", "deduplicate")
+        .replace("total number of", "count")
+        .replace("number of", "count")
         .replace("how many", "count")
+        .replace("count of", "count")
         .replace("add up", "sum")
+        .replace("add together", "sum")
+        .replace("sum up", "sum")
+        .replace("combined total", "sum")
+        .replace("grand total", "sum")
+        .replace("total value", "sum")
         .replace("in ascending order", "ascending")
-        .replace("number of", "count");
-    for word in norm.split(|c: char| c.is_ascii_whitespace() || ",.?!".contains(c)) {
-        let op = match word {
-            "sort" | "order" => "numbers.sort",
-            "unique" | "distinct" | "deduplicate" => "numbers.unique",
-            "sum" | "total" => "numbers.sum",
-            "count" => "numbers.count",
-            "min" | "minimum" | "smallest" => "numbers.min",
-            "max" | "maximum" | "largest" => "numbers.max",
-            "" | "please" | "these" | "fictional" | "of" | "in" | "ascending" | "them" | "the"
-            | "a" | "and" | "then" | "find" | "compute" | "calculate" | "values" | "items"
-            | "readings" | "samples" | "numbers" | "observations" | "data" | "list" | "entries"
-            | "are" | "there" | "is" | "what" | "give" | "me" | "measurements" => continue,
+        .replace("ascending order", "ascending")
+        .replace("increasing order", "ascending")
+        .replace("from smallest to largest", "ascending")
+        .replace("from lowest to highest", "ascending")
+        .replace("smallest to largest", "ascending")
+        .replace("lowest to highest", "ascending")
+        .replace("low to high", "ascending")
+        .replace("in order", "sort")
+        .replace("followed by", "then")
+        .replace("and then", "then");
+
+    // Strip punctuation cleanly.
+    norm = norm
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+
+    // Handle "<op2> after <op1>" phrasing by swapping the two clauses so op1 runs first.
+    let raw_tokens: Vec<&str> = norm.split_whitespace().collect();
+    let tokens: Vec<&str> = if let Some(pos) = raw_tokens.iter().position(|w| *w == "after")
+        && pos > 0
+        && pos + 1 < raw_tokens.len()
+        && !raw_tokens[pos + 1..].contains(&"after")
+    {
+        let mut reordered = Vec::with_capacity(raw_tokens.len() + 1);
+        reordered.extend_from_slice(&raw_tokens[pos + 1..]);
+        reordered.push("then");
+        reordered.extend_from_slice(&raw_tokens[..pos]);
+        reordered
+    } else {
+        raw_tokens
+    };
+
+    let has_explicit_then = tokens
+        .iter()
+        .any(|w| matches!(*w, "then" | "afterwards" | "finally"));
+    let mut ops: Vec<&'static str> = vec![];
+    let mut seen = BTreeSet::new();
+    let mut saw_ascending = false;
+
+    for word in &tokens {
+        let op = match *word {
+            "sort" | "sorted" | "sorting" | "order" => "numbers.sort",
+            "ascending" => {
+                saw_ascending = true;
+                continue;
+            }
+            "unique" | "distinct" | "deduplicate" | "deduplicated" | "deduplicating" | "dedup"
+            | "dedupe" => "numbers.unique",
+            "sum" | "summed" | "summing" | "total" => "numbers.sum",
+            "count" | "counted" | "counting" => "numbers.count",
+            "min" | "minimum" | "smallest" | "lowest" => "numbers.min",
+            "max" | "maximum" | "largest" | "highest" | "biggest" => "numbers.max",
+            "" | "please" | "kindly" | "could" | "would" | "can" | "will" | "may" | "you"
+            | "we" | "i" | "me" | "us" | "my" | "our" | "your" | "help" | "need" | "want"
+            | "like" | "to" | "just" | "only" | "also" | "next" | "afterwards" | "finally"
+            | "first" | "these" | "those" | "this" | "that" | "their" | "its" | "here" | "all"
+            | "the" | "a" | "an" | "of" | "in" | "into" | "from" | "on" | "at" | "by" | "for"
+            | "with" | "across" | "over" | "out" | "up" | "and" | "then" | "find" | "compute"
+            | "calculate" | "determine" | "return" | "show" | "give" | "get" | "tell" | "put"
+            | "report" | "list" | "are" | "there" | "is" | "were" | "was" | "be" | "what"
+            | "which" | "fictional" | "synthetic" | "mock" | "test" | "demo" | "raw"
+            | "numeric" | "integer" | "integers" | "given" | "supplied" | "provided"
+            | "attached" | "value" | "values" | "item" | "items" | "reading" | "readings"
+            | "sample" | "samples" | "number" | "numbers" | "observation" | "observations"
+            | "data" | "dataset" | "entries" | "entry" | "measurement" | "measurements"
+            | "sensor" | "sensors" | "calibration" | "temperature" | "telemetry" | "pressure"
+            | "voltage" | "signal" | "signals" | "batch" | "record" | "records" | "metric"
+            | "metrics" | "point" | "points" | "element" | "elements" | "row" | "rows"
+            | "input" | "inputs" | "series" | "array" | "set" | "collection" | "them" | "it" => {
+                continue;
+            }
             _ => return None,
         };
-        if !seen.insert(op) || steps.len() >= 3 {
+        if !seen.insert(op) || ops.len() >= 3 {
             return None;
         }
+        ops.push(op);
+    }
+
+    if saw_ascending && !seen.contains("numbers.sort") {
+        if ops.len() >= 3 {
+            return None;
+        }
+        ops.push("numbers.sort");
+    }
+
+    // "count unique readings", "sum distinct readings", "lowest unique value" operate on the unique set.
+    if ops.len() == 2
+        && ops[1] == "numbers.unique"
+        && matches!(
+            ops[0],
+            "numbers.count" | "numbers.sum" | "numbers.min" | "numbers.max"
+        )
+        && !has_explicit_then
+    {
+        ops.swap(0, 1);
+    }
+
+    let mut source = String::from("evidence");
+    let mut steps = Vec::with_capacity(ops.len());
+    for op in ops {
         steps.push(Step {
             capability: op.into(),
             source,
         });
         source = op.into();
     }
-    // "count unique readings" operates on the unique set.
-    if steps.len() == 2
-        && steps[1].capability == "numbers.unique"
-        && matches!(
-            steps[0].capability.as_str(),
-            "numbers.count" | "numbers.sum"
-        )
-        && !norm.contains("then")
-    {
-        let op = steps[0].capability.clone();
-        steps = vec![
-            Step {
-                capability: "numbers.unique".into(),
-                source: "evidence".into(),
-            },
-            Step {
-                capability: op,
-                source: "numbers.unique".into(),
-            },
-        ]
-    }
-    if steps
-        .iter()
-        .skip(1)
-        .any(|s| !matches!(s.source.as_str(), "numbers.sort" | "numbers.unique"))
-    {
+    if !valid_pipeline(&steps) {
         return None;
     }
     Some(steps)

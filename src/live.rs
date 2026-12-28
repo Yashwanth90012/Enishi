@@ -1240,11 +1240,12 @@ impl Session {
             return Err(Invalid("busy or run limit reached"));
         }
         let mut spec = crate::series::Series::new(prompt, evidence)?;
-        let unsupported = spec.steps.is_empty();
+        let blocked = crate::series::blocked_reason(&spec.prompt);
+        let det_empty = spec.steps.is_empty();
         let mut fallback_reason = None;
-        let mut effective_ai = use_ai;
+        let mut effective_ai = use_ai && blocked.is_none();
         if use_ai
-            && !unsupported
+            && blocked.is_none()
             && let Some(reason) = self.check_ai_preconditions(token.as_deref())
         {
             self.event(
@@ -1254,7 +1255,11 @@ impl Session {
             effective_ai = false;
             fallback_reason = Some(reason);
         }
+        // Only halt pre-execution when deterministically blocked, or when offline mode cannot parse the request.
+        // In LIVE AI mode, unblocked paraphrases are sent to Groq for strict structured classification.
+        let unsupported = blocked.is_some() || (!effective_ai && det_empty);
         if !effective_ai
+            && !unsupported
             && probe.is_none()
             && let Some(fused) = spec.fused()
             && self.probe_target(&fused[0].capability, false).is_ok()
@@ -1340,7 +1345,13 @@ impl Session {
             vacancy: None,
         });
         if unsupported {
-            self.finish("halted",json!({"reason":"Human review required. No independent rule covers this request. No reputation awarded."}))?
+            let reason = blocked.unwrap_or(
+                "Human review required. Please clarify using supported operations: sort, deduplicate, count, distinct count, sum, min, or max. No reputation awarded.",
+            );
+            self.finish(
+                "halted",
+                json!({"reason": reason, "needs_clarification": blocked.is_none()}),
+            )?
         } else if !effective_ai && !pending {
             self.dispatch_observations()?
         }
@@ -2822,7 +2833,7 @@ fn spawn_ai_step(
                     return;
                 }
                 match response {
-                    Ok((steps, meta)) => {
+                    Ok(crate::reasoning::ObservationPlanResult::Planned { steps, meta }) => {
                         let a = s.active.as_mut().unwrap();
                         a.ai_pending = false;
                         a.use_ai = true;
@@ -2840,6 +2851,19 @@ fn spawn_ai_step(
                             };
                             fallback_observations(&mut s, &cfg, msg);
                         }
+                    }
+                    Ok(crate::reasoning::ObservationPlanResult::Abstained { reason, meta }) => {
+                        if let Some(a) = s.active.as_mut() {
+                            a.ai_pending = false;
+                            a.use_ai = true;
+                            a.ai_provider = Some(meta.provider.clone());
+                            a.ai_model = Some(meta.model.clone());
+                        }
+                        s.event("ai_call", json!(meta));
+                        let _ = s.finish(
+                            "halted",
+                            json!({"reason": reason, "needs_clarification": true}),
+                        );
                     }
                     Err(e) => {
                         let reason = match e {
@@ -3315,6 +3339,20 @@ fn fallback_observations(s: &mut Session, cfg: &crate::reasoning::ProviderConfig
         matches!(&a.workflow, Mission::Observations(w) if !w.steps.is_empty())
     };
     if supported {
+        // Mirror offline start_observations: fuse unique+count into distinct-count when an eligible specialist is online.
+        let fused_opt = s.active.as_ref().and_then(|a| {
+            let Mission::Observations(w) = &a.workflow else {
+                return None;
+            };
+            let fused = w.fused()?;
+            s.probe_target(&fused[0].capability, false).ok()?;
+            Some(fused)
+        });
+        if let (Some(fused), Some(a)) = (fused_opt, s.active.as_mut())
+            && let Mission::Observations(w) = &mut a.workflow
+        {
+            w.steps = fused;
+        }
         if let Err(e) = s.dispatch_observations() {
             let msg = match e {
                 Invalid(m) => m,
@@ -3325,7 +3363,7 @@ fn fallback_observations(s: &mut Session, cfg: &crate::reasoning::ProviderConfig
     } else {
         let _ = s.finish(
             "halted",
-            json!({"reason":"Human review required. No independent rule covers this request. No reputation awarded."}),
+            json!({"reason":"Human review required. Please clarify using supported operations: sort, deduplicate, count, distinct count, sum, min, or max. No reputation awarded.","needs_clarification":true}),
         );
     }
 }
