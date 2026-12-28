@@ -1367,7 +1367,13 @@ impl Session {
     }
     fn finish(&mut self, state: &str, result: Value) -> Result<()> {
         let a = self.active.take().ok_or(Invalid("inactive run"))?;
-        let reasoning_mode = if a.use_ai { "live-ai" } else { "offline" };
+        let reasoning_mode = if a.use_ai {
+            "live-ai"
+        } else if a.ai_pending && matches!(a.workflow, Mission::Observations(_)) {
+            "ai-incomplete"
+        } else {
+            "offline"
+        };
         self.event("terminal", json!({"state": state, "result": result}));
         self.last = json!({
             "id": a.id,

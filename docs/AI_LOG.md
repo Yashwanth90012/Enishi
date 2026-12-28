@@ -113,6 +113,16 @@ Antigravity took over the working tree without resetting or discarding uncommitt
 
 The Linux Docker build completed. A read-only local container served the production frontend and returned a distinct count of 3 from [9,9,3,8]. Impersonation and both reviews preserved the target's immediate score. The signed bad submission changed abacus from 50 to 33.33 and recovery ran supply and dock. Four original receipts passed and all four altered copies failed. The first Docker process check omitted the PID column and could not report cleanup. Repeating it with PID and command confirmed only docker-init and the server remained.
 
+### Hosted verification and planner correction
+
+After authorization, Codex pushed ceaba14. Render still listed the prior revision, so Codex deployed the exact commit manually to the existing service. The hosted app served the same JavaScript asset as the local image. The observation baseline, three security trials and receipt checks reproduced the Linux results. A forecast halted for human review.
+
+With permission for one free planning call, Codex sent the fictional request “Deduplicate then sum the readings” with [7,4,7,2] through the hosted Groq configuration. The response failed graph validation. No worker was credited. The signed halt verified and its tampered copy failed. The initial handler discarded the proposed graph, so the exact differing field is unknown. The failed run was labeled offline despite an attempted call.
+
+Codex changed the provider contract to an ordered list of enumerated capability identifiers. The server binds each step to the previous output, independently checks the semantics and rejects unavailable shortcuts, omissions and reordered steps. Failed observation planning now records ai-incomplete. The test suite exercises a valid two-step pipeline and rejects an invalid order. The user authorized one additional free request after retesting.
+
+All 48 Rust tests passed after adding an end-to-end loopback regression. A mock planning response drove two independent Rust processes through the real HTTP assignment path. The signed receipt verified the result 13 on [7,4,7,2]. The test asserts exactly one provider request. A local Docker rebuild initially hit a transient Docker Desktop context file lock and was retried.
+
 ## Quantum Trust Passport
 
 Codex reviewed published advisories and the registry, pinned libcrux-ml-dsa 0.0.13 and updated the Ed25519 dependency chain after the first OSV query flagged curve25519-dalek 4.1.4. The final scan and its remaining informational finding are in [PASSPORT.md](PASSPORT.md).

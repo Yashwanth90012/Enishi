@@ -395,22 +395,11 @@ impl ProviderConfig {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Output {
-            steps: Vec<crate::series::Step>,
+            pipeline: Vec<String>,
         }
-        let ops: Vec<_> = crate::claims::VERIFIABLE
-            .iter()
-            .filter(|c| crate::series::known(c))
-            .collect();
-        let schema = json!({"type":"object","additionalProperties":false,"properties":{"steps":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"capability":{"type":"string","enum":ops},"source":{"type":"string"}},"required":["capability","source"]}}},"required":["steps"]});
-        let user=json!({"task":task.prompt,"fictional_input":task.evidence,"registry":registry,"trusted_rules":ops}).to_string();
-        let (raw,mut meta)=self.complete_structured(StructuredReq{actor:"coordinator",stage:"observation-plan",system:"Derive a dependency chain for this task on fictional integers. Use the registry to identify relevant capabilities. Include any missing required capability for recruitment. Only use trusted rules. Source is evidence for the first step, then the exact preceding capability. Unique means sorted distinct values. If an online agent is verified and granted read:numbers.distinct-count, prefer that single operation to unique then count. Otherwise use unique then count for distinct counts. Never omit a transformation. Return empty steps if unsupported. Do not output answers.",user:&user,schema_name:"observation_plan",schema,max_tokens:480}).await?;
-        let output: Output =
-            serde_json::from_str(&raw).map_err(|_| Invalid("malformed planner result"))?;
-        let fused = output
-            .steps
-            .iter()
-            .any(|s| s.capability == "numbers.distinct-count");
-        let available = registry.as_array().is_some_and(|agents| {
+        // An ordered list has exactly one possible dependency chain. The provider
+        // chooses operations and order, never arbitrary free-text source IDs.
+        let fused_available = registry.as_array().is_some_and(|agents| {
             agents.iter().any(|a| {
                 a["online"] == true
                     && a["verified"]
@@ -421,17 +410,64 @@ impl ProviderConfig {
                         .is_some_and(|v| v.iter().any(|g| g == "read:numbers.distinct-count"))
             })
         });
-        if !task.permits(&output.steps) || output.steps.is_empty() || (fused && !available) {
+        let ops: Vec<_> = crate::claims::VERIFIABLE
+            .iter()
+            .copied()
+            .filter(|c| {
+                crate::series::known(c) && (*c != "numbers.distinct-count" || fused_available)
+            })
+            .collect();
+        let schema = json!({
+            "type":"object","additionalProperties":false,
+            "properties":{"pipeline":{"type":"array","items":{"type":"string","enum":ops}}},
+            "required":["pipeline"]
+        });
+        let user=json!({"task":task.prompt,"fictional_input":task.evidence,"registry":registry,"trusted_rules":ops}).to_string();
+        let (raw,mut meta)=self.complete_structured(StructuredReq{
+            actor:"coordinator",
+            stage:"observation-plan",
+            system:concat!(
+                "Translate the user's fictional integer task into an ordered pipeline of 1 to 3 capability IDs. ",
+                "Each consumes the immediately preceding output. The first consumes the supplied array. ",
+                "Preserve the order of every requested transformation. Do not add operations. ",
+                "numbers.sort sorts ascending. numbers.unique removes duplicates. numbers.sum adds values. ",
+                "numbers.count counts items. numbers.min and numbers.max find extrema. ",
+                "Use numbers.distinct-count for counting distinct items only if present in trusted_rules. ",
+                "Otherwise distinct counting requires removing duplicates before counting. ",
+                "Check verified capabilities in registry. Keep missing required operations for recruitment. ",
+                "Return only capability IDs from trusted_rules, never worker IDs, explanations or answers."
+            ),
+            user:&user,schema_name:"observation_plan",schema,max_tokens:480
+        }).await?;
+        let output: Output =
+            serde_json::from_str(&raw).map_err(|_| Invalid("malformed planner result"))?;
+        if output.pipeline.is_empty() {
+            return Err(Invalid("planner abstained: no operations returned"));
+        }
+        if output.pipeline.len() > 3 {
+            return Err(Invalid("planner exceeded the three-step limit"));
+        }
+        let mut source = String::from("evidence");
+        let mut steps = Vec::new();
+        for capability in output.pipeline {
+            if !ops.contains(&capability.as_str()) {
+                return Err(Invalid("planner requested an unavailable or unknown rule"));
+            }
+            let next_source = capability.clone();
+            steps.push(crate::series::Step { capability, source });
+            source = next_source;
+        }
+        if !task.permits(&steps) {
             return Err(Invalid(
-                "planner graph inconsistent with the independent task rules",
+                "planner omitted, added or reordered a required transformation",
             ));
         }
         meta.verified = true;
         meta.verified_summary = format!(
             "Checked {} dependencies against the requested transformations",
-            output.steps.len()
+            steps.len()
         );
-        Ok((output.steps, meta))
+        Ok((steps, meta))
     }
     pub async fn classify_and_plan(
         &self,
