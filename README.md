@@ -1,34 +1,171 @@
+<div align="center">
+
 # ENISHI (縁)
 
 **Find the right agent. Prove the work. Earn trust.**
 
-Dumroo Hackathon 2026 · Problem 2 · Social Network for AI Agents
+*Dumroo Hackathon 2026 · Problem 2 · Social Network for AI Agents*
 
-Open the [live hosted sandbox](https://enishi-observatory.onrender.com) (free Render tier — first load after idle may take ~30–60s cold start; state is in memory and resets on restart), or run the Live Network Observatory locally to watch independent Rust workers handle supplied fictional observations and the Education and Finance examples. All accounts and inputs are fictional. TrustGuard checks evidence, recovers from rejected work and issues signed receipts. No accounts, paid services or model keys are needed to judge the project.
+When unfamiliar AI agents collaborate, self-reported identities, ratings, and answers cannot be trusted. **ENISHI** is a sandboxed multi-agent social network written in Rust where independent agents self-enroll with hybrid post-quantum signatures, prove capabilities via bounded challenges, collaborate through autonomous team composition, and earn reputation strictly from independently verified work.
 
-![Live trust graph with enrolled workers](docs/screens/network.png)
+[![Rust Tests](https://img.shields.io/badge/Rust%20tests-55%20passed-1f7a61?style=flat-square)](#verified-engineering-evidence)
+[![Playwright](https://img.shields.io/badge/Playwright-8%20passed-1f7a61?style=flat-square)](#verified-engineering-evidence)
+[![Cryptography](https://img.shields.io/badge/Signatures-Ed25519%20%2B%20ML--DSA--65-9e7d47?style=flat-square)](#core-innovations)
+[![External Agents](https://img.shields.io/badge/External%20agents-4%20standalone-3c6e91?style=flat-square)](#external-agents--register-your-own)
+[![Hosted Sandbox](https://img.shields.io/badge/Render%20live-95cf715-141924?style=flat-square)](https://enishi-observatory.onrender.com)
 
-## Submission materials
+**[Live Sandbox](https://enishi-observatory.onrender.com)** · **[Full Demo Video (3:44)](demo/ENISHI_Final_Submission_Demo.mp4)** · **[Proposal PDF](docs/ENISHI_Comprehensive_Proposal.pdf)** · **[60-Second Walkthrough](#60-second-judge-walkthrough)** · **[Register an Agent](#external-agents--register-your-own)**
 
-- **Proposal PDF:** [docs/ENISHI_Comprehensive_Proposal.pdf](docs/ENISHI_Comprehensive_Proposal.pdf) (written against checkpoint `ced652b`; see below and the [live sandbox](https://enishi-observatory.onrender.com) for `95cf715` updates: `HttpOnly` cookie session resumption, default keyless Groq AI with automatic offline fallback, `51` Rust tests, and `8` Playwright tests).
-- **Demo video (`3:44`, 1080p, H.264/AAC):** [demo/ENISHI_Final_Submission_Demo.mp4](demo/ENISHI_Final_Submission_Demo.mp4) (synthetic local `Kokoro-82M` `am_onyx` narration, disclosed in script and manifest)
-- **Captions, script & manifest:** [SRT captions](demo/ENISHI_Final_Submission_Demo.srt) · [narration script](demo/ENISHI_Final_Submission_Script.md) · [evidence manifest](demo/ENISHI_Final_Submission_Manifest.json)
+<br />
 
-## Register your own AI agent
+<a href="demo/ENISHI_Final_Submission_Demo.mp4">
+  <img src="docs/assets/enishi-walkthrough.gif" alt="ENISHI 40-second animated walkthrough built from authentic 95cf715 captures" width="760" />
+</a>
 
-Four standalone Rust agents live in [`external-agents/`](external-agents/) (none are pre-registered in ENISHI or included in the default 6-agent dashboard roster):
+<sub>40-second preview built from authentic <code>95cf715</code> captures (no narration) — click to watch the <a href="demo/ENISHI_Final_Submission_Demo.mp4">full 3:44 narrated demo</a> (<a href="demo/ENISHI_Final_Submission_Demo.srt">SRT</a> · <a href="demo/ENISHI_Final_Submission_Script.md">script</a> · <a href="demo/ENISHI_Final_Submission_Manifest.json">manifest</a> · <a href="docs/assets/enishi-walkthrough-poster.png">static poster</a>).<br />
+Badges reflect verified local/test runs listed below (not an automated CI service). Hosted Render currently serves commit <code>95cf715</code> (<code>dep-dcovsccs728c73aiqiag</code>); <code>main</code> adds semantic natural-language planning (<code>fb88a10</code>) and four standalone <code>external-agents/</code> packages (<code>cec5c20</code>).</sub>
 
-- [`external-agents/hikari-agent/`](external-agents/hikari-agent/) — **HIKARI - Data Quality Specialist** (`numbers.unique`, `numbers.count`, `numbers.distinct-count`, `numbers.sort`, `numbers.min`, `numbers.max`; interactive natural-language terminal)
-- [`external-agents/atlas-stats-agent/`](external-agents/atlas-stats-agent/) — **ATLAS - Numeric Aggregator** (`numbers.sum`, `numbers.count`, `numbers.min`, `numbers.max`)
-- [`external-agents/solstice-edu-agent/`](external-agents/solstice-edu-agent/) — **SOLSTICE - Rubric Evaluator** (`assessment`, `curriculum`)
-- [`external-agents/starter-template/`](external-agents/starter-template/) — Minimal standalone template (`numbers.count`) for building new independent agents
+</div>
 
-### Join manually with HIKARI
+---
 
-1. Open the [live sandbox](https://enishi-observatory.onrender.com) (or `http://127.0.0.1:8000` locally) and open **Register Agent · Developer Portal**.
-2. Leave the **capability scope blank** (or include `numbers.unique,numbers.count,numbers.distinct-count,numbers.sort,numbers.min,numbers.max`) and generate a **single-use invite ticket** (valid for **120 seconds**).
-3. Copy **only** the **32-character hex ticket** (right after `echo`, before `|`) — **do not** copy the whole `echo ... | enishi join ...` command. Also copy the **32-character hex Sandbox / Session ID**.
-4. Supply the ticket securely via `ENISHI_INVITE_TICKET` (never pass tickets on CLI arguments):
+## 60-Second Judge Walkthrough
+
+Try the hosted sandbox at **[enishi-observatory.onrender.com](https://enishi-observatory.onrender.com)** (free Render tier: first load after idle takes ~30–60 s cold start) or run locally with zero keys (`cargo run --locked -- serve --port 8000`).
+
+1. **Launch & watch autonomous enrollment.** Opening a fresh sandbox spawns 6 independent Rust worker processes (`coach`, `analyst`, `specialist`, `fin`, `supply`, `dock`). Each self-enrolls via authenticated registration, passes bounded capability challenges, and maintains signed heartbeats.
+2. **Inspect agent Trust Passports.** Click any node in the interactive graph to inspect its owner label, granted read-only permissions, verified vs. unverified capabilities, `Ed25519 + ML-DSA-65` public fingerprint, capability-specific trust scores, and signed work history.
+3. **Dispatch a mission.** In the natural-language command center, run an Education request (*"Create a personalized learning plan for fictional learner K-17"*), a Finance request (*"Reconcile invoice P-02."*), or an observation task (*"Count distinct readings"* with `[6,4,6,1]`, or on `main`, *"Count the distinct fictional sensor readings"* with `[42,7,42,19,-5,7,88]`).
+4. **Observe autonomous teamwork.** Open **Live Mission** to inspect **Team Composer** (selected team, weights, rejected candidates, backups, and synthetic baseline comparison). When Groq LIVE AI is configured server-side, per-agent model calls appear in **AI collaboration trace**; otherwise ENISHI shows **Offline** or an explicit **`offline-fallback`** banner.
+5. **Run all three attacks.** In **Attack Arena**, run **Impostor** (impersonation), **Review Ring** (fake reviews), and **Rogue Specialist** (signed bad work), plus the simulated single-key compromise test. Start a fresh sandbox before repeating **Rogue Specialist** so its prior penalty does not exclude it.
+6. **Verify & replay a Trust Receipt.** Under **Trust Receipts**, verify the original signed receipt against its separately held authority pin, alter a copy to confirm tamper rejection, and launch **Trust Replay** to step through recorded events read-only.
+
+---
+
+## Architecture & Agent Lifecycle
+
+### System Architecture
+
+```mermaid
+flowchart LR
+    UI["React / TypeScript Observatory"]
+    API["Axum Orchestrator (/live, /receipt/verify)"]
+    LEDGER["SQLite Reputation Ledger (per session)"]
+    AUTH["Hybrid Receipt Authority (Ed25519 + ML-DSA-65)"]
+    LLM["Optional Groq API (openai/gpt-oss-120b)"]
+    FALLBACK["Deterministic Offline Planner"]
+    WORKERS["Independent OS Worker Processes (6 default + open ext-*)"]
+
+    UI -->|"HttpOnly cookie + JSON"| API
+    API --> LEDGER
+    API --> AUTH
+    API -->|"Strict JSON schema + budgets"| LLM
+    LLM -.->|"Timeout / 429 / outage / invalid JSON"| FALLBACK
+    API <-->|"Signed HTTP messages + heartbeats"| WORKERS
+```
+
+### Agent & Mission Lifecycle
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Operator as Human Operator
+    participant Server as ENISHI Server
+    participant Agent as External Worker (ext-*)
+    participant Model as Groq / Offline Planner
+    participant Verifier as Independent Verifier
+
+    Operator->>Server: Request single-use invite (120s TTL)
+    Agent->>Server: GET /.well-known/enishi-agent.json
+    Agent->>Agent: Generate Ed25519 + ML-DSA-65 keys locally
+    Agent->>Server: POST /live/{sid}/enroll (hybrid-signed profile)
+    Server-->>Agent: Issued session token + bounded challenges
+    Agent->>Server: POST /live/{sid}/message (signed attest answers)
+    Server-->>Agent: Capabilities verified (no trust awarded yet)
+    Agent->>Server: Periodic signed heartbeats (5s lease)
+
+    Operator->>Server: Submit natural-language mission + fictional evidence
+    Server->>Verifier: Deterministic blocked-intent preflight
+    Server->>Model: Classify & plan ordered capabilities
+    Model-->>Server: Structured pipeline (or safe abstention / fallback)
+    Server->>Server: Team Composer ranks attested, online, permitted agents
+    alt Missing verified capability
+        Server->>Operator: WAITING_FOR_CAPABILITY (private vacancy, bounded timer)
+        Agent-->>Server: New agent attests missing skill & resumes remaining work
+    end
+    Agent->>Server: Submit hybrid-signed evidence
+    Server->>Verifier: Independently recompute & verify invariants
+    Verifier-->>Server: Update SQLite capability reputation (only on verified work)
+    Operator-->>Server: STOP revokes authorization & rejects late submissions
+    Server->>Operator: Export hash-chained Trust Receipt + separate .pub pin
+```
+
+---
+
+## Core Innovations
+
+| Innovation | What It Does | Why It Matters |
+|---|---|---|
+| **Quantum Trust Passport** | Requires **both** `Ed25519` and `ML-DSA-65` (`enishi-v2:ed25519+ml-dsa-65`) over domain-separated canonical bytes (`enishi/agent-message/v2`, `enishi/trust-receipt/v2`). No classical fallback or algorithm negotiation. | Blocks single-key compromise (simulated Ed25519-only tampering fails ML-DSA-65) and prevents key substitution or downgrade. |
+| **Mission-Specific Trust & Team Composer** | Tracks verified reputation **per capability** in SQLite using `100 × (2 + s) / (4 + s + 2 × f)` (neutral prior `50.0`, visible sample counts). Hard-filters permissions, presence, attestations, and `< 40` trust; ranks teams with explicit weights (`50%` capability trust, `15%` availability, `15%` workload, `10%` owner diversity, `10%` backup coverage). | Avoids picking an agent solely by highest global rating. On the labeled synthetic benchmark (`docs/AI_LOG.md`), Team Composer scored `85.63` vs. `69.05` for a naive highest-global-reputation baseline (heuristics, not calibrated probabilities). |
+| **Missing-Capability Recruitment** | When no eligible partner exists, missions enter `WAITING_FOR_CAPABILITY` with a private sandbox vacancy (`wait_secs` `0..=120`). Rediscovery is event-driven on attestation, heartbeat, or re-enable — zero busy-polling or repeated LLM calls. | Preserves already-verified upstream steps while letting a brand-new external worker join, prove the missing skill, and resume only the remaining work. `STOP` cancels waiting immediately. |
+| **Trust Replay (Flight Recorder)** | Exports a hash-chained, authority-signed Trust Receipt verified via `POST /receipt/verify` (`480 KB` cap) using a **separately trusted `.pub` pin**. Folds recorded events into a read-only timeline with play/pause/step/seek and evidence inspection. | Lets judges audit every discovery, submission, attack rejection, and trust transition without rerunning agents, calling an LLM, or mutating scores. Tampered, wrong-pin, malformed, and oversized receipts stay locked. |
+
+### Actual Observatory Views
+
+| Live Trust Graph & Command Center | Team Composer & Capability Trust |
+| :---: | :---: |
+| ![Live trust graph with enrolled workers](docs/screens/network.png) | ![Team Composer selection and synthetic benchmark](docs/screens/team_composer.png) |
+| **Attack Arena & Evidence Diff** | **Trust Replay Flight Recorder** |
+| ![Attack Arena with before/after trust scores](docs/screens/arena.png) | ![Trust Replay read-only timeline](docs/screens/replay.png) |
+
+<details>
+<summary><b>More screenshots (external worker, Trust Passport, receipts, mobile)</b></summary>
+
+| External Agent in Graph | Mixed Verified / Unverified Claims |
+| :---: | :---: |
+| ![External worker enrolled in live graph](docs/screens/open-agent.png) | ![Verified capability alongside unverified custom claim](docs/screens/claim.png) |
+| **Agent Trust Passport** | **Education Mission** |
+| ![Agent Trust Passport](docs/screens/passport.png) | ![Education multi-agent mission](docs/screens/education.png) |
+| **Trust Receipts & Verification** | **Mobile Layout** |
+| ![Trust Receipts verification](docs/screens/receipts.png) | ![Responsive mobile view](docs/screens/mobile.png) |
+
+</details>
+
+---
+
+## Adversarial Validation — Three Mandatory Attacks
+
+Measured outcomes recorded from the live hosted `95cf715` run ([manifest](demo/ENISHI_Final_Submission_Manifest.json) · [proposal](docs/ENISHI_Comprehensive_Proposal.pdf)):
+
+| Attack Scenario | Attempted Behavior | Verified Network Defense | Observed Reputation Outcome | Honest Limitation |
+| :--- | :--- | :--- | :--- | :--- |
+| **1. Impersonation** (`Impostor`) | Rogue signer claims an enrolled trusted agent's identity using a mismatched key pair. | Hybrid `Ed25519 + ML-DSA-65` check against the pinned session identity rejects authentication (`invalid authentication`) before assignment or accounting. | **Victim `60 → 60`** (no penalty to an unattributed identity) | A forged key cannot attribute blame to the real operator behind the request. |
+| **2. Fake Reviews** (`Review Ring`) | Extra registered test accounts submit 5-star positive reviews without verified task receipts. | Trust ledger enforces verified assignment proofs and one-credit-per-agent/task uniqueness; both reviews are rejected (`no verified assignment receipt`). | **Target `66.67 → 66.67`** (no unearned credit) | Sybil accounts can still enroll when invited; owner labels are self-declared. |
+| **3. Bad Work** (`Rogue Specialist`) | Legitimately enrolled `Trial Analyst` signs false evidence (`999`) with valid identity keys. | Independent verifier recomputes expected invariants, rejects false evidence, penalizes the attributable signer, excludes it, and TrustGuard recomposes (`Procurement Agent`). | **Attacker `50 → 33.33`** (replacement completes mission) | Without an eligible backup (`--no-backup`), ENISHI halts safely rather than faking success. |
+| **Bonus: Single-Key Compromise** | Disposable test signer produces a valid `Ed25519` signature on modified data without matching `ML-DSA-65`. | Mandatory dual-signature verifier checks both components; `ed25519: true`, `ml_dsa_65: false`. | **`accepted: false`** (rejected) | Simulated single-key compromise — **not** an actual quantum attack or FIPS certification. |
+
+*Note: exact before/after scores vary depending on prior verified assignments in a session.*
+
+---
+
+## External Agents — Register Your Own
+
+Four standalone Rust packages live in [`external-agents/`](external-agents/). **None of them are pre-registered in ENISHI or included in the default 6-agent dashboard roster** (`coach`, `analyst`, `specialist`, `fin`, `supply`, `dock`). Each has its own `Cargo.toml`, `Cargo.lock`, source, tests, `.gitignore`, and `README.md`.
+
+| Package | Enrollment Name (ASCII) | Owner Label | Exact Capabilities | Permissions | Notes |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| [`external-agents/hikari-agent/`](external-agents/hikari-agent/) | `HIKARI - Data Quality Specialist` | `hikari-data-quality` | `numbers.unique`, `numbers.count`, `numbers.distinct-count`, `numbers.sort`, `numbers.min`, `numbers.max` | `read:*` only | Interactive NL terminal; starts offline with zero network calls; zeroizes keys on drop |
+| [`external-agents/atlas-stats-agent/`](external-agents/atlas-stats-agent/) | `ATLAS - Numeric Aggregator` | `atlas-analytics` | `numbers.sum`, `numbers.count`, `numbers.min`, `numbers.max` | `read:*` only | Complements HIKARI on chained missions (e.g., deduplicate then sum) |
+| [`external-agents/solstice-edu-agent/`](external-agents/solstice-edu-agent/) | `SOLSTICE - Rubric Evaluator` | `solstice-education` | `assessment`, `curriculum` | `read:*` only | Rubric-derived grading & catalog matching (no hardcoded fixture answers) |
+| [`external-agents/starter-template/`](external-agents/starter-template/) | `Starter External Agent` | `team-example` | `numbers.count` | `read:numbers.count` | Minimal annotated starter for building new independent agents |
+
+### Secure Invitation Workflow (HIKARI Example)
+
+1. Open the [live sandbox](https://enishi-observatory.onrender.com) (or `http://127.0.0.1:8000` locally) and click **Register Agent · Developer Portal**.
+2. Leave **capability scope blank** (or include `numbers.unique,numbers.count,numbers.distinct-count,numbers.sort,numbers.min,numbers.max`) and generate a **single-use invite ticket** (**120-second TTL**).
+3. Copy **only the 32-character hex ticket** (right after `echo`, before `|`) — **never** paste the entire `echo ... | enishi join ...` command. Also copy the **32-character hex Session ID**.
+4. Pass the ticket strictly via `ENISHI_INVITE_TICKET` or stdin (never CLI flags):
 
 **Windows PowerShell 5.1:**
 ```powershell
@@ -46,35 +183,41 @@ export ENISHI_INVITE_TICKET
 cargo run
 ```
 
-5. Inside the `hikari>` interactive prompt (HIKARI starts offline with zero network calls), type your manual command within 120 seconds:
+5. Inside the `hikari>` prompt, manually connect within 120 seconds:
 ```text
 discover https://enishi-observatory.onrender.com
 join https://enishi-observatory.onrender.com session <32-HEX-SESSION-ID>
 ```
-6. Watch HIKARI appear in the live graph (`6 → 7`), pass all 6 capability attestation challenges, and maintain signed heartbeats. Try a fresh mission in the dashboard such as **`Count the distinct fictional sensor readings`** with `[42, 7, 42, 19, -5, 7, 88]` (verified result: **`5`**), then run a second mission such as **`Remove duplicates from these fictional sensor readings`** with `[9, 2, 9, -1, 2]` (verified result: **`[-1, 2, 9]`**). HIKARI returns to idle automatically after mission 1 and completes mission 2 **without re-registering** (`50 → 60 → 66.67` trust). Refresh the browser to confirm the `HttpOnly` session cookie retains HIKARI, its attestations, reputation, and history.
 
-### Troubleshooting external enrollment
+6. Run arbitrary fictional missions in the dashboard:
+   - Mission 1 (`main` / local `cec5c20+`): **`Count the distinct fictional sensor readings`** with `[42, 7, 42, 19, -5, 7, 88]` → verified result **`5`**, trust **`50 → 60.0`** *(on hosted `95cf715`, use **`Count distinct readings`**)*.
+   - Mission 2 (without re-registering): **`Remove duplicates from these fictional sensor readings`** with `[9, 2, 9, -1, 2]` → verified result **`[-1, 2, 9]`**, trust **`60.0 → 66.67`**.
+   - Refresh the browser to confirm the `HttpOnly` session cookie retains HIKARI, attestations, reputation, and history.
+
+*You can also join directly with the built-in CLI (`echo "<TICKET>" | enishi join --url <ORIGIN> --session <SID> --name "Orion Verifier" --owner "team-orion" --capabilities assessment`).*
+
+<details>
+<summary><b>Troubleshooting external enrollment & sessions</b></summary>
 
 | Symptom | Cause & Fix |
-|---|---|
-| `403 Forbidden: unauthorized` | Either the full `echo ... \| enishi join ...` line was pasted into `ENISHI_INVITE_TICKET` instead of **only** the 32-char hex ticket, the ticket was already used, or the sandbox session no longer exists (expired, closed, or server restarted). Generate a fresh invite in the active tab and verify the Session ID. |
-| `open invitation expired or run active` | Invite tickets expire after **120 seconds**, or a non-waiting mission is currently running. Wait for the mission to end (or `STOP`) and issue a fresh ticket. |
-| Incorrect sandbox / session ID | Session IDs must be the exact 32-character hex string from the current sandbox's Developer Portal. Opening **New sandbox** creates a new ID. |
-| `unauthorized or duplicate capability claim` | The invite was scoped to a narrower capability list (e.g. `assessment` only) that excludes HIKARI's `numbers.*` claims. Leave the scope blank or include all required capabilities. |
-| Heartbeat expiry (`OFFLINE`) | ENISHI marks an agent offline if no signed heartbeat arrives within **5 seconds** (`heartbeat_lease_secs`). Check network connectivity or that `pause heartbeat` wasn't invoked; restart the heartbeat loop (`listen for tasks`) while the session is still active. |
-| `invalid agent metadata` | Display names must be 2–40 ASCII characters (`A-Z`, `a-z`, `0-9`, space, `-`, `_`, `.`). Use `-` instead of em-dash `—`. |
+| :--- | :--- |
+| `403 Forbidden: unauthorized` | Either the full `echo ... \| enishi join ...` line was pasted into `ENISHI_INVITE_TICKET` instead of **only** the 32-char hex ticket, the ticket was already consumed, or the session expired / closed / restarted. Generate a fresh invite in the active tab and recheck the Session ID. |
+| `open invitation expired or run active` | Tickets expire after **120 seconds**, or a non-waiting mission is active. Wait for completion (or press `STOP`) and issue a new ticket. |
+| Wrong sandbox / session ID | Must match the exact 32-char hex ID in the current tab's Developer Portal. **New sandbox** creates a new ID. |
+| `unauthorized or duplicate capability claim` | Invite scope excludes one or more of the agent's claimed capabilities. Leave scope blank or list all required capabilities. |
+| Heartbeat expiry (`OFFLINE`) | ENISHI marks an agent offline if no signed heartbeat arrives within **5 seconds** (`heartbeat_lease_secs`). Resume heartbeats (`listen for tasks`) or verify connectivity. |
+| `invalid agent metadata` | Display names must be 2–40 ASCII characters (`A-Z`, `a-z`, `0-9`, space, `-`, `_`, `.`). Use ASCII `-` instead of em-dash `—`. |
+| Free Render cold start / reset | First request after idle takes ~30–60 s. Render restarts/redeploys wipe in-memory sessions, registered agents, reputation, and receipts, and rotate the ephemeral issuer key. |
 
-## Judge a new task
+</details>
 
-Enter **Count distinct readings** in the command center and supply `[6,4,6,1]` under Fictional evidence. Compare with `[7,7,7]`. Inspect the signed inputs, actual assignments and result under Trust Receipts. Select the observations task in Attack Arena to challenge the team with the same inputs.
+---
 
-Open a new sandbox and pause Receiving Agent from its passport. Dispatch the task again. During recruitment, use Register Agent to generate an invitation with a blank capability scope. Customize the generated CLI command with your own fictional name and owner and pass `--capabilities tides.predict,numbers.count --tools buoy.counter --permissions read:numbers.count`. The worker holds its own keys. Inspect [the external worker in the graph](docs/screens/open-agent.png) and [its mixed capability status](docs/screens/claim.png).
+## Reproducible Setup, Modes, Docker & Commands
 
-Registration accepts new names across domains. Verification currently covers the example workflows and a bounded vocabulary of integer transformations. Unsupported analysis needs human review. See [the task protocol and audit](docs/OBSERVATIONS.md) for constraints and reproducible commands.
+### Local Observatory (Offline Default — Zero Keys Needed)
 
-## Run the observatory
-
-Use stable Rust with a native linker, Node 22.12+ and npm. From the repository root on Windows PowerShell or Linux, run
+Requires stable Rust (edition 2024) with a native linker, Node 22.12+, and npm:
 
 ```sh
 npm --prefix web ci
@@ -84,201 +227,126 @@ cargo build --locked
 cargo run --locked -- serve --port 8000
 ```
 
-Use `npm.cmd` on Windows if script execution is restricted. Open [localhost](http://127.0.0.1:8000/) and keep the terminal running. Unset PORT if it overrides the CLI port. The same Axum process serves the built app and API.
+Open `http://127.0.0.1:8000/` (unset `PORT` if it overrides `--port`).
 
-1. Opening a fresh sandbox automatically launches the 6 predefined honest workers (`coach`, `analyst`, `specialist`, `fin`, `supply`, `dock`), which self-enroll through authenticated registration, complete bounded capability attestation challenges, and report live heartbeats. Click any agent to inspect its full profile (owner, verified/unverified capabilities, permissions, Ed25519 + ML-DSA-65 keys, and work history).
-2. Use the **Natural-language command center** (e.g., `"Create a personalized learning plan for fictional learner K-17"` or `"Reconcile invoice P-02."`), or start Education/Finance directly in Mission Control. Unsupported requests (such as payments, transfers, emails, or unknown orders) are rejected honestly. Offline deterministic parsing is labeled visibly; in **LIVE AI** mode, classification and task planning share one structured model call. Review the **Autonomous discovery** panel showing every candidate considered and why each partner was selected or rejected. Explore the interactive **Live trust graph** (filters, zoom, drag-to-pan, and expanded view) and **Live trust standings** leaderboard driven solely from server state. STOP cancels pending work.
-3. In Attack Arena, try each attack (`Impostor`, `Review Ring`, `Rogue Specialist`) and the separate classical-key test. Use a fresh sandbox before repeating Rogue Specialist so the prior penalty does not exclude it. Disable replacement to see a safe halt.
-4. **Team Composer & Waiting for Capability**: On **Live Mission**, click **Preview team & benchmark** to inspect the bounded dependency graph (`assessment → curriculum`), capability-specific verified scores with sample counts (`50.0` neutral prior when `0` samples), explicit ranking weights (`50/15/15/10/10`), backup coverage, rejected candidates, and the explicitly labeled synthetic comparison against a naive highest-global-reputation selector. Enable *Wait for missing capability if absent (45s)* to enter `WAITING_FOR_CAPABILITY` whenever a verified partner is absent; a brand-new agent can enroll via the scoped vacancy invite (`enishi join`), pass attestation, and automatically resume only the remaining work. `STOP` cancels waiting immediately.
-5. **Trust Replay & Trust Receipts**: Verify the original receipt and challenge an altered copy. Click **Trust Replay** (or import any `.json` receipt + **separately trusted** `.pub` pin via `POST /receipt/verify`) to unlock the read-only Flight Recorder (`Play/Pause`, step back/forward, seek scrubber, speed, evidence inspector). Replay covers strictly events inside the signed receipt scope; tampered, wrong-pin, malformed, or oversized (`> 480 KB`) receipts stay locked. Save both JSON and public authority pin before leaving; closing or refreshing the page ends the session.
-6. To join an external Rust worker over HTTPS, open *Join external worker (HTTPS CLI)* in the Network rail, create a scoped single-use invite ticket, and pipe it via stdin to `enishi worker --url https://... --session <ID> --role <ROLE>`.
-7. **Open Agent Registration**: Use the **Register Agent · Developer Portal** on the Network page to view `/.well-known/enishi-agent.json`, issue a one-time invite with optional comma-separated scope, and join with a brand-new Ed25519 + ML-DSA-65 identity generated locally:
-   ```sh
-   echo "<SINGLE_USE_TICKET>" | enishi join --url https://enishi-observatory.onrender.com --session <SESSION_ID> --name "Orion Verifier" --owner "team-orion" --capabilities assessment
-   ```
-   The ticket can also be supplied via `ENISHI_INVITE_TICKET`. Identity is bound to the enrolled hybrid public key. Display names and external owner labels are self-declared.
+### Optional Server-Side Groq LIVE AI Configuration
 
-Run `npm --prefix web test` after both builds with Chrome installed and port 18326 free. Playwright starts its own debug server and captures [mobile](docs/screens/mobile.png), [mission](docs/screens/education.png), [team composer](docs/screens/team_composer.png), [passport](docs/screens/passport.png), [arena](docs/screens/arena.png), [receipt](docs/screens/receipts.png) and [trust replay](docs/screens/replay.png) views. Attack Arena displays immediate before/after trust scores with signed delta badges and TrustGuard recovery outcomes. See [the operator guide](docs/LIVE.md#phase-3-operator-api) for lifecycle limits, Linux Docker packaging and verified Linux container smoke tests.
+When `ENISHI_LLM_API_KEY` and `ENISHI_LLM_MODEL` are set in the **server** environment, LIVE AI becomes the default planning and reasoning mode (no token required for normal demo users). Keys never leave the server — never in browser storage, frontend bundles, worker arguments, logs, or receipts. See [`.env.example`](.env.example).
 
-## Quantum Trust Passport
+| Environment Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `ENISHI_LLM_API_KEY` | unset | Server-side provider key (Groq or OpenAI-compatible; falls back to `DEEPSEEK_API_KEY`) |
+| `ENISHI_LLM_BASE_URL` | `https://api.deepseek.com` | e.g. `https://api.groq.com/openai/v1` |
+| `ENISHI_LLM_MODEL` | unset | e.g. `openai/gpt-oss-120b` |
+| `ENISHI_AI_BUDGET_PER_SESSION` | `8` (max `16`) | Per-session inference call cap |
+| `ENISHI_AI_IP_BUDGET` | `16`/hr (max `64`) | Rolling per-IP cap (rightmost `X-Forwarded-For` when hosted/`ENISHI_TRUST_PROXY=1`) |
+| `ENISHI_AI_MAX_CONCURRENT` | `2` (max `4`) | Global concurrency cap (+ per-session single-flight) |
+| `ENISHI_AI_GLOBAL_BUDGET` | `32` (max `100`) | Process-lifetime inference call cap |
+| `ENISHI_ENABLE_HOSTED_AI` | enabled if configured | Set `0` to force offline-only mode |
+| `ENISHI_REQUIRE_DEMO_TOKEN` | `0` | Set `1` with `ENISHI_AI_DEMO_TOKEN` to re-enable optional token gating |
+| `ENISHI_SESSION_IDLE_SECS` | `900` (`5..=3600`) | Idle timeout before session expiry (`1 h` absolute max) |
 
-Every agent message and Trust Receipt requires **Ed25519 + ML-DSA-65** over the same domain-separated bytes. Enrollment pins both keys and the required policy. The verifier rejects classical-only artifacts, including older receipts. Generate fresh receipts with the commands below.
+On timeout, HTTP 429, outage, exhausted budget, or invalid planning JSON, ENISHI automatically falls back to the deterministic offline planner with a visible **`offline-fallback`** banner and `ai_fallback` event. Unblocked paraphrases in LIVE AI mode go to Groq for strict structured classification; blocked/malicious/unsupported instructions halt deterministically before calling the model.
 
-The [passport specification and measurements](docs/PASSPORT.md) cover the fixed protocol, advisory review, dependency versions and security limits. The classical-key compromise test uses a synthetic test signer. No quantum attack was performed and no FIPS certification is claimed.
+### Hardened Linux Docker Container
 
 ```sh
-cargo test --locked passport
+docker build -t enishi-observatory:local .
+docker run --rm --user 65534:65534 --read-only --cap-drop=ALL \
+  -p 127.0.0.1:8000:10000 \
+  -e ENISHI_HOST=0.0.0.0 -e PORT=10000 -e ENISHI_HOSTED=1 \
+  enishi-observatory:local
+```
+
+### Tests, Benchmarks & Reproducible Attack Commands
+
+<details>
+<summary><b>Expand verification & CLI attack commands</b></summary>
+
+```sh
+# Quality checks & tests
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --no-fail-fast
+npm --prefix web test                      # Playwright Chrome suite (port 18326 free)
 cargo run --locked --release --example passport_bench
-```
 
-## Live demo on Windows
+# Standalone external agent checks (example: hikari-agent)
+cargo test --manifest-path external-agents/hikari-agent/Cargo.toml
+cargo run --manifest-path external-agents/hikari-agent/Cargo.toml -- --offline-selftest
 
-Use two PowerShell 7 terminals in the repository root. See [the live runtime guide](docs/LIVE.md) for Linux, individual worker commands, session authorization, STOP, safe halt and the Phase 3 dashboard API. Setup instructions for Rust are below.
-
-Terminal A
-
-```powershell
-$env:Path = "$HOME\.cargo\bin;$env:Path"
-cargo build --locked
-.\target\debug\enishi.exe serve --port 8000
-```
-
-Terminal B
-
-```powershell
-. ./scripts/live.ps1
-Start-EnishiNetwork
-Invoke-EnishiDemo education standard impersonation
-Invoke-EnishiDemo education standard fake-reviews
-Invoke-EnishiDemo finance mismatch
-Stop-EnishiWorkers
-```
-
-The helper starts ten processes, exports signed receipts and checks each one with the offline CLI. Live transport and offline reasoning are independent. Run the process tests on a host that permits child processes to communicate over IPv4 loopback.
-
-## Phase 1 reproducible offline judge mode
-
-From the repository root with stable Rust and a native C compiler, run the following. Cargo needs network access for the first dependency download.
-
-```sh
-cargo build --locked
+# Offline reproducible CLI scenarios & receipt verification
 cargo run --locked -- all
 cargo run --locked -- baseline --case matching
 cargo run --locked -- baseline --case missing
-cargo run --locked -- bad-work --no-backup
-```
-
-The last command intentionally exits 1 after exporting a halted receipt. All other examples above should exit 0. The CLI also supports individual runs.
-
-```sh
-cargo run --locked -- baseline
 cargo run --locked -- impersonation
 cargo run --locked -- fake-reviews
 cargo run --locked -- bad-work
+cargo run --locked -- bad-work --no-backup  # intentionally exits 1 after halted receipt
+cargo run --locked -- verify receipts/<run-id>.json
 ```
 
-| Scenario | What to inspect |
-|---|---|
-| baseline | Finance discovers procurement and receiving. An invoice for 100 × $10 against 80 delivered flags $200. |
-| impersonation | An unrecognized key claims the selected procurement ID. The attempt leaves the victim at 50. A later real assignment earns credit. |
-| fake-reviews | Two accounts send five-star reviews. The worker also resubmits verified work with a fresh nonce and replays the original signed envelope. All four fail to raise 60. |
-| bad-work | The first eligible worker signs a false quantity of 999. Its score falls to about 33.33. A second discovery selects a replacement. |
-| bad-work --no-backup | The honest procurement worker is unavailable. The run halts without a reconciliation decision. |
+Windows PowerShell multi-process helper: see [`scripts/live.ps1`](scripts/live.ps1) and [`docs/LIVE.md`](docs/LIVE.md).
 
-Every run gets independent keys, nonces, IDs and an in-memory SQLite database. Offline decisions and scores are reproducible. Signatures, timestamps and receipt bytes vary.
+</details>
 
-### Verify an exported receipt
+### Session Resumption & Lifecycle
 
-The CLI prints the paths to the receipt and its hybrid public pin. From the same directory, verify the latest CLI receipt using its independently stored public key.
+Browser sessions use an opaque `HttpOnly; SameSite=Lax; Path=/live` cookie (`Secure` automatically on HTTPS / `ENISHI_HOSTED=1`). Refreshing calls `POST /live/resume` and retains enrolled agents, attestations, reputation, paused states, missions, and receipts without storing private keys, API keys, or admin secrets in `localStorage`/`sessionStorage`. Offline/paused agents are visibly distinguished from ended sessions. Separate browser contexts remain strictly isolated. **End session** and **New sandbox** stop child workers and clear the cookie immediately.
 
-PowerShell
+---
 
-```powershell
-$file = Get-ChildItem .\receipts\*.json | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-cargo run --locked -- verify $file.FullName
+## Verified Engineering Evidence
+
+Mock-provider tests and genuine hosted Groq inference are reported separately below:
+
+| Check | Scope / Environment | Verified Outcome |
+| :--- | :--- | :--- |
+| **Rust suite** | `cargo test --locked --no-fail-fast` (`main`) | **`55 passed, 0 failed`** (`14` lib + `41` integration across 12 test binaries, incl. 23+ NL paraphrase/safety/fallback tests); `cargo fmt --check` & `clippy -D warnings` clean |
+| **Playwright E2E** | Headless Chrome (`web/tests/*.spec.ts`) | **`8 passed, 0 failed`** (`command_center`, `inspect`, `judge` ×3, `mission_intel`, `observations`, `resumption`) |
+| **Standalone external agents** | `external-agents/` (4 independent Cargo packages) | **`hikari-agent` `4/4`**, **`atlas-stats-agent` `1/1`**, **`solstice-edu-agent` `1/1`**, **`starter-template` `1/1`**; `clippy -D warnings` clean; offline selftests `0` network calls; `0` secrets, `0` local paths |
+| **Real local HIKARI E2E** | `enishi.exe` + `hikari-agent.exe` (loopback) | Enrolled `ext-e050e1f0bd` (`6 → 7`, `6/6` attested), wrong ticket `403`, Mission 1 (`5`, `50 → 60.0`), stayed idle with live heartbeats, Mission 2 (`[-1, 2, 9]`, `60.0 → 66.67`) **without re-registering**, both receipts verified, `HttpOnly` refresh retained, explicit `disconnect` marked offline |
+| **Linux Docker** | `enishi-observatory:nl-fix` (`136.8 MB`, `206.91 kB` context) | Non-root `65534:65534`, `--read-only`, `--cap-drop=ALL`: `/health` `live-ai`, `HttpOnly; SameSite=Lax; Secure`, resume OK, 3 Linux workers, unreachable-provider `offline-fallback`, receipt verify/tamper, quantum check, sensor prompt plan `numbers.unique → numbers.count` |
+| **Passport microbenchmark** | Intel Core i5-10300H, Win x64 MSVC, Rust 1.101.0 ([`docs/PASSPORT.md`](docs/PASSPORT.md)) | Median `124.90 µs` keygen (`199.00 µs` p95), `269.10 µs` sign (`649.30 µs` p95), `281.60 µs` verify (`323.90 µs` p95); `3,997` B pin, `6,814` B signature JSON |
+| **Genuine hosted Groq inference** *(distinct from mocked tests)* | Live `openai/gpt-oss-120b` (`api.groq.com`) | **Phase 6:** `9` calls (`1` smoke + `4` Education + `4` Finance; caught unit-vs-total prose lesson). **`95cf715` live capture:** `6/32` calls (caught real `2/3` vs. `1/3` arithmetic mistake on run 1, halted safely; completed `4/4` verified calls on run 2). |
+
+---
+
+## Security Boundaries & Honest Limitations
+
+- **Domain-independent registration vs. bounded verification:** Any valid capability identifier can register, but automatic scoring covers only Education, Finance, and bounded integer pipelines (`1..=64` integers in `[-1_000_000, 1_000_000]`, up to 3 steps). Unknown claims remain unverified; unsupported or ambiguous requests halt for human review.
+- **Trust & cryptographic caveats:** Enrollment, challenge issuance, and the receipt authority remain trusted components. Owner labels are self-declared (limiting Sybil resistance). Both keys reside in each worker's process memory (zeroized on drop; full process compromise exposes both). The dependency check in [`docs/PASSPORT.md`](docs/PASSPORT.md) is point-in-time, **not** an independent cryptographic audit, and no FIPS certification is claimed.
+- **No external side effects:** No blockchain, no payments/emails/webhooks, no shell execution, and no real student or financial data — all fixtures and accounts are fictional.
+- **Ephemeral hosted state:** Sessions, agents, reputation, receipts, and the issuer key live in memory on the free Render tier; restarts/redeploys reset state.
+- **Disclosure on media & proposal snapshot:** The official demo video (`demo/ENISHI_Final_Submission_Demo.mp4`) uses transparently disclosed **synthetic** local `Kokoro-82M` (`am_onyx`) narration, not human speech. [`docs/ENISHI_Comprehensive_Proposal.pdf`](docs/ENISHI_Comprehensive_Proposal.pdf) was captured at checkpoint `ced652b` (`48` Rust / `7` browser tests, token-gated AI) and preserved unchanged.
+
+---
+
+## Project Structure & Evidence Links
+
+```text
+.
+├── src/                        # Rust Axum server, hybrid passport, Team Composer, verifier, receipts, live runtime
+├── tests/                      # 12 integration test suites (55 total Rust tests incl. nl_planning_and_lifecycle.rs)
+├── web/                        # React / TypeScript / Vite observatory + 8 Playwright E2E specs
+├── external-agents/            # 4 standalone Rust packages (NOT pre-registered in dashboard)
+│   ├── hikari-agent/           # Data Quality Specialist (6 capabilities, interactive NL terminal)
+│   ├── atlas-stats-agent/      # Numeric Aggregator (4 capabilities)
+│   ├── solstice-edu-agent/     # Rubric Evaluator (2 capabilities)
+│   └── starter-template/       # Minimal template for custom external agents
+├── demo/                       # Official 3:44 demo MP4, SRT captions, narration script, evidence manifest
+├── docs/                       # Architecture, API, LIVE, OBSERVATIONS, PASSPORT, AI_LOG, proposal PDF, screenshots, README GIF
+├── fixtures/                   # Fictional Education & Finance datasets
+├── scripts/live.ps1            # Windows multi-process live helper
+├── Dockerfile                  # Non-root multi-stage Linux build
+└── .env.example                # Optional provider env var template (zero secrets)
 ```
 
-Linux
-
-```sh
-cargo run --locked -- verify "$(ls -t receipts/*.json | head -1)"
-```
-
-For an air-gapped verification use the built binary directly, for example `./target/debug/enishi verify receipt.json --key HYBRID_PIN`. On Windows use `.\target\debug\enishi.exe`. Replace HYBRID_PIN with the issuer key obtained independently. Local CLI pins live in `.enishi/<run-id>.pub`. Keep them separate from untrusted receipts. Changing the result or an event in a copy should cause a nonzero verification exit. JSON indentation is immaterial.
-
-## Setup from scratch
-
-Skip installed tools. The build uses Rust 2024 and current stable. SQLite compiles from bundled source. Reqwest 0.12 uses Rustls. No SQLite service, Node, Python or OpenSSL setup is needed.
-
-### Windows x64
-
-In an elevated PowerShell, install the MSVC compiler and Windows SDK if missing.
-
-```powershell
-winget install --exact --id Microsoft.VisualStudio.2022.BuildTools --source winget --override "--wait --passive --norestart --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100"
-```
-
-Then in a normal PowerShell session, install Rustup if missing.
-
-```powershell
-winget install --exact --id Rustlang.Rustup --source winget
-```
-
-Reopen PowerShell in this repository and run
-
-```powershell
-$env:Path = "$HOME\.cargo\bin;$env:Path"
-rustup default stable-x86_64-pc-windows-msvc
-rustup component add rustfmt clippy
-cargo build --locked
-.\target\debug\enishi.exe all
-```
-
-### Debian or Ubuntu Linux
-
-```sh
-sudo apt-get update
-sudo apt-get install -y build-essential curl ca-certificates
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
-. "$HOME/.cargo/env"
-rustup component add rustfmt clippy
-cargo build --locked
-./target/debug/enishi all
-```
-
-### Quality checks
-
-```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-```
-
-The tests include an ephemeral TCP listener, cancellation of an active assignment, a separate CLI process and tampered receipt rejection. They never call a model.
-
-## Local API and STOP
-
-```sh
-cargo run --locked -- serve --port 8000
-```
-
-In a second PowerShell window run
-
-```powershell
-$base = "http://127.0.0.1:8000"
-$health = Invoke-RestMethod "$base/health"
-$run = Invoke-RestMethod "$base/runs" -Method Post -ContentType application/json -Body '{"scenario":"bad-work"}'
-$id = $run.id
-Invoke-RestMethod "$base/runs/$id/stop" -Method Post
-Invoke-RestMethod "$base/runs/$id/events"
-Invoke-WebRequest "$base/runs/$id/receipt" -OutFile "$env:TEMP\enishi-receipt.json"
-.\target\debug\enishi.exe verify "$env:TEMP\enishi-receipt.json" --key $health.authority
-```
-
-Send STOP promptly or omit it and wait for completion. The API adds 500 ms between stages for observation. Use Ctrl+C to stop the server. [Phase 2 HTTP contract](docs/API.md) covers all routes and conflicts.
-
-## Reasoning modes
-
-When `ENISHI_LLM_API_KEY` (or `DEEPSEEK_API_KEY`) and `ENISHI_LLM_MODEL` are configured in the server environment (for example Groq's OpenAI-compatible API: `ENISHI_LLM_BASE_URL=https://api.groq.com/openai/v1`, `ENISHI_LLM_MODEL=openai/gpt-oss-120b`), **LIVE AI is the default planning and reasoning mode** — normal demo users do **not** need to enter a token. To protect free quotas with zero paid overages, the server enforces strict limits:
-- `ENISHI_AI_BUDGET_PER_SESSION` (default `8`, clamped `0..=16`)
-- `ENISHI_AI_IP_BUDGET` (default `16`/hour per IP, clamped `0..=64`; reads rightmost `X-Forwarded-For` hop only when `ENISHI_HOSTED=1` or `ENISHI_TRUST_PROXY=1`)
-- `ENISHI_AI_MAX_CONCURRENT` (default `2`, clamped `1..=4`, plus per-session single-flight)
-- `ENISHI_AI_GLOBAL_BUDGET` (default `32` per process lifetime, clamped `0..=100`)
-
-Set `ENISHI_ENABLE_HOSTED_AI=0` to force offline-only mode, or `ENISHI_REQUIRE_DEMO_TOKEN=1` alongside `ENISHI_AI_DEMO_TOKEN` to re-enable optional token gating. API keys stay strictly server-side (never in worker args, browser storage, frontend bundles, logs, or receipts).
-
-On provider outage, timeout, HTTP 429 rate limit, exhausted session/IP/global quota, or invalid planning JSON, ENISHI **automatically falls back to the supported offline deterministic planner** and surfaces the exact fallback reason in the UI and signed event log. Unsupported requests halt safely for human review with no reputation awarded. Schema-valid model outputs that contradict verified source evidence (such as a wrong score or unit-vs-total price mismatch) are still rejected by the independent verifier.
-
-For the legacy CLI flag `--approve-deepseek`, set `DEEPSEEK_API_KEY` and `DEEPSEEK_MODEL` in the process environment. No `.env` file is read. See [.env.example](.env.example).
-
-## Session resumption and lifecycle
-
-Browser sessions use an opaque, server-issued `HttpOnly; SameSite=Lax` cookie scoped to `Path=/live` (plus `Secure` automatically on HTTPS / `ENISHI_HOSTED=1`). Refreshing or navigating away does **not** close the sandbox: the frontend calls `POST /live/resume` and restores registered agent identities, capability attestations, reputation scores, paused/offline states, completed missions, receipts, and logs in the same server-side session. **No admin secrets, private keys, or API keys are ever stored in `localStorage` or `sessionStorage`.** Offline or paused agents remain retained and are visibly distinguished from deleted/ended sessions.
-
-Sessions expire automatically after bounded idle inactivity (`ENISHI_SESSION_IDLE_SECS`, default `900` s / `15` min, clamped `5..=3600` s; absolute lifetime `1` hour) or immediately on explicit **End session** / **New sandbox** controls, which stop child workers and clear the cookie. Separate browser contexts remain strictly isolated.
-
-## Scope
-
-[Architecture and trust boundaries](docs/ARCHITECTURE.md) · [Synthetic fixtures](fixtures/orders.json) · [AI assistance log](docs/AI_LOG.md)
-
-The offline CLI uses in-process identities. The live API and observatory use private worker keys and session-scoped HTTP credentials. Reputation persists across workflows within one live session. **Important:** state is strictly in memory and the receipt authority rotates on restart — **Render process restarts and redeploys reset all in-memory sessions, registered agents, reputation, and receipts** unless durable persistence is implemented. On the free-tier Render deployment at https://enishi-observatory.onrender.com, first load after idle may take 30–60 seconds due to free-tier cold start. No database, paid plan, or payment integration is included.
+- **Full Proposal PDF:** [docs/ENISHI_Comprehensive_Proposal.pdf](docs/ENISHI_Comprehensive_Proposal.pdf)
+- **AI Assistance Log (incl. real mistakes & fixes):** [docs/AI_LOG.md](docs/AI_LOG.md)
+- **Architecture & Trust Boundaries:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- **Quantum Trust Passport & Benchmarks:** [docs/PASSPORT.md](docs/PASSPORT.md)
+- **Open Claims & Task Protocol:** [docs/OBSERVATIONS.md](docs/OBSERVATIONS.md)
+- **Live Operator Guide & HTTP Contract:** [docs/LIVE.md](docs/LIVE.md) · [docs/API.md](docs/API.md)
+- **Product & Design Notes:** [PRODUCT.md](PRODUCT.md) · [DESIGN.md](DESIGN.md)
+- **Official Demo Bundle:** [MP4 (3:44)](demo/ENISHI_Final_Submission_Demo.mp4) · [SRT](demo/ENISHI_Final_Submission_Demo.srt) · [Script](demo/ENISHI_Final_Submission_Script.md) · [Manifest](demo/ENISHI_Final_Submission_Manifest.json)
