@@ -106,6 +106,8 @@ test("dynamic command center, graph controls, and live external agent join", asy
     child.kill();
   }
 
-  await p.goto("about:blank");
+  p.once("dialog", (d) => d.accept());
+  await p.getByRole("button", { name: "End session", exact: true }).click();
+  await expect(p.getByText("Sandbox session ended")).toBeVisible();
   expect(errors).toEqual([]);
 });

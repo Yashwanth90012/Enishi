@@ -258,7 +258,11 @@ function Roster({
                         <ArrowUpRight />
                         <small className={state}>
                           <i />
-                          {state.toLowerCase()}
+                          {live.status!.workers[role]?.paused
+                            ? "paused · retained"
+                            : state === "OFFLINE" && ag
+                              ? "offline · retained"
+                              : state.toLowerCase()}
                           {ag && claimed > 0 && (
                             <>
                               {" "}
@@ -399,6 +403,13 @@ function Result({ current }: { current: Data }) {
             : money(r.discrepancy_cents) + " discrepancy"}
         </p>
       )}
+      {current.fallback_reason && (
+        <div className="aiFallback" role="status">
+          <small>
+            <b>Offline fallback:</b> {current.fallback_reason}
+          </small>
+        </div>
+      )}
       {current.ai?.synthesis && (
         <div className="aiResultNote">
           <span className="pill warn">
@@ -424,10 +435,14 @@ function CommandComposer({
 }) {
   const [prompt, setPrompt] = useState("");
   const [input, setInput] = useState("");
-  const [provider, setProvider] = useState(false);
   const [token, setToken] = useState("");
   const ai = l.status!.reasoning_status;
-  const livePlanner = useAi || provider;
+  const aiAvailable =
+    !!ai?.hosted_ai_enabled &&
+    ai.calls_used < ai.calls_budget &&
+    ai.ip_used < ai.ip_budget &&
+    ai.global_used < ai.global_budget;
+  const livePlanner = useAi && !!ai?.hosted_ai_enabled;
   const auth = demoToken || token;
   const current = l.status!.current;
 
@@ -476,9 +491,15 @@ function CommandComposer({
           <Orbit />
           Natural-language command center
         </h3>
-        <span className={"pill " + (useAi ? "ok" : "muted")}>
+        <span
+          className={
+            "pill " + (livePlanner && aiAvailable ? "ok" : livePlanner ? "warn" : "muted")
+          }
+        >
           {livePlanner
-            ? "AI planning requested"
+            ? aiAvailable
+              ? `LIVE AI · ${ai.provider_name}`
+              : "LIVE AI limit reached (will fallback)"
             : "Offline deterministic parser"}
         </span>
       </div>
@@ -522,18 +543,7 @@ function CommandComposer({
         Chain up to three operations with “then”. Use only fictional data. Leave
         blank for the named examples below.
       </small>
-      {!useAi && ai?.hosted_ai_enabled && (
-        <label>
-          <input
-            type="checkbox"
-            checked={provider}
-            onChange={(e) => setProvider(e.target.checked)}
-          />{" "}
-          Request {ai.provider_name} planning · sends fictional input to
-          provider
-        </label>
-      )}
-      {provider && !useAi && ai?.demo_token_required && (
+      {livePlanner && ai?.demo_token_required && !demoToken && (
         <input
           type="password"
           autoComplete="off"
@@ -574,6 +584,13 @@ function CommandComposer({
           className={"composerMeta " + (outcome.supported ? "" : "rejected")}
           role="status"
         >
+          {outcome.fallback_reason && (
+            <div className="aiFallback" role="status">
+              <small>
+                <b>Fallback to Offline:</b> {outcome.fallback_reason}
+              </small>
+            </div>
+          )}
           {outcome.workflow?.domain === "observations" ? (
             <>
               <b>{outcome.workflow.prompt}</b>
@@ -619,9 +636,11 @@ function CommandComposer({
                 {outcome.classification.case}
               </b>{" "}
               (first task: <code>{outcome.classification.first_task}</code>) ·{" "}
-              {outcome.requestedAi
-                ? "Unverified model note: " + outcome.classification.rationale
-                : outcome.classification.rationale}
+              {outcome.reasoning === "offline-fallback"
+                ? "Offline fallback: " + outcome.classification.rationale
+                : outcome.requestedAi
+                  ? "Unverified model note: " + outcome.classification.rationale
+                  : outcome.classification.rationale}
             </>
           ) : (
             <>
@@ -642,6 +661,8 @@ function Mission({
   choose,
   fixture,
   pick,
+  aiMode,
+  setAiMode,
   start,
 }: {
   l: Live;
@@ -649,6 +670,8 @@ function Mission({
   choose: (d: string) => void;
   fixture: string;
   pick: (c: string) => void;
+  aiMode: "auto" | "live-ai" | "offline";
+  setAiMode: (m: "auto" | "live-ai" | "offline") => void;
   start: (
     domain: string,
     c: string,
@@ -659,14 +682,18 @@ function Mission({
     waitSecs?: number,
   ) => void;
 }) {
-  const [useAi, setUseAi] = useState(false),
-    [demoToken, setDemoToken] = useState(""),
+  const [demoToken, setDemoToken] = useState(""),
     [waitMissing, setWaitMissing] = useState(true);
   const aiStatus = l.status?.reasoning_status;
+  const useAi =
+    aiMode === "live-ai" ||
+    (aiMode === "auto" && !!aiStatus?.hosted_ai_enabled);
   const aiReady =
     !!aiStatus?.hosted_ai_enabled &&
-    aiStatus.calls_budget - aiStatus.calls_used >= 4 &&
-    aiStatus.global_budget - aiStatus.global_used >= 4;
+    aiStatus.calls_used < aiStatus.calls_budget &&
+    aiStatus.ip_used < aiStatus.ip_budget &&
+    aiStatus.global_used < aiStatus.global_budget;
+  const lastFallback = l.events.findLast((e) => e.kind === "ai_fallback");
   const lastErr = l.events.findLast((e) => e.kind === "ai_error");
   const school = l.catalog!.education,
     finance = l.catalog!.finance[fixture],
@@ -695,16 +722,16 @@ function Mission({
         ))}
       </div>
       <div className="seg modeSeg" role="group" aria-label="Reasoning mode">
-        <button aria-pressed={!useAi} onClick={() => setUseAi(false)}>
+        <button aria-pressed={!useAi} onClick={() => setAiMode("offline")}>
           Offline
         </button>
         <button
           aria-pressed={useAi}
-          onClick={() => setUseAi(true)}
+          onClick={() => setAiMode("live-ai")}
           title={
             aiStatus?.provider_name
-              ? `${aiStatus.provider_name} · ${aiStatus.model}`
-              : "AI provider not enabled on this server"
+              ? `${aiStatus.provider_name} · ${aiStatus.model} (auto-fallback to Offline on limit/error)`
+              : "AI provider not configured on this server"
           }
         >
           LIVE AI
@@ -715,12 +742,13 @@ function Mission({
           aiReady ? (
             <span className="pill ok">
               LIVE AI · {aiStatus.provider_name} · {aiStatus.model} ·{" "}
-              {aiStatus.calls_budget - aiStatus.calls_used} left
+              {aiStatus.calls_budget - aiStatus.calls_used} session ·{" "}
+              {aiStatus.ip_budget - aiStatus.ip_used} IP left
             </span>
           ) : (
             <span className="pill warn">
               {aiStatus?.provider_configured
-                ? "LIVE AI disabled or quota exhausted"
+                ? "AI limit reached — auto-fallback to Offline"
                 : "LIVE AI unavailable (no server key)"}
             </span>
           )
@@ -743,20 +771,28 @@ function Mission({
         </label>
       )}
       {useAi && !aiReady && (
-        <div className="aiFallback">
+        <div className="aiFallback" role="status">
           <small>
-            Live inference is unavailable right now. Switch back to Offline
-            deterministic mode to run without external calls.
+            Live inference is unavailable or capped right now. Dispatching will
+            automatically fall back to the supported Offline deterministic
+            planner.
           </small>
-          <button className="secondaryBtn" onClick={() => setUseAi(false)}>
-            Use Offline mode
-          </button>
+        </div>
+      )}
+      {l.status?.current?.reasoning === "offline-fallback" && lastFallback && (
+        <div className="aiFallback" role="status">
+          <small>
+            <b>Fallback reason:</b> {lastFallback.detail.reason}
+          </small>
         </div>
       )}
       {useAi && l.status?.current?.state === "halted" && lastErr && (
-        <div className="aiFallback">
+        <div className="aiFallback" role="status">
           <small>{lastErr.detail.reason}</small>
-          <button className="secondaryBtn" onClick={() => setUseAi(false)}>
+          <button
+            className="secondaryBtn"
+            onClick={() => setAiMode("offline")}
+          >
             Switch to Offline mode
           </button>
         </div>
@@ -830,8 +866,7 @@ function Mission({
           !!l.busy ||
           l.disconnected ||
           l.status!.current?.state === "running" ||
-          l.status!.current?.state === "waiting_for_capability" ||
-          (useAi && !aiReady)
+          l.status!.current?.state === "waiting_for_capability"
         }
         onClick={() =>
           start(
@@ -1360,6 +1395,7 @@ function App() {
     [inspect, pick] = useState(""),
     [missionDomain, setMissionDomain] = useState("education"),
     [missionFixture, setMissionFixture] = useState("standard"),
+    [aiMode, setAiMode] = useState<"auto" | "live-ai" | "offline">("auto"),
     [reduce, toggle] = useState(
       matchMedia("(prefers-reduced-motion: reduce)").matches,
     );
@@ -1449,6 +1485,18 @@ function App() {
     go(0);
     l.reset();
   }
+  function endNow() {
+    if (
+      ready &&
+      !confirm(
+        "End this sandbox session and stop all its workers? Download any receipts first.",
+      )
+    )
+      return;
+    pick("");
+    go(0);
+    void l.endSession();
+  }
   const online = ready
     ? Object.values<Data>(l.status!.workers).filter((x) => x.state === "ONLINE")
         .length
@@ -1465,6 +1513,9 @@ function App() {
     (e) => e.kind === "network" && e.detail.response !== "accepted",
   ).length;
   const aiStatus = l.status?.reasoning_status;
+  const defaultUseAi =
+    aiMode === "live-ai" ||
+    (aiMode === "auto" && !!aiStatus?.hosted_ai_enabled);
   return (
     <div className={reduce ? "reduced" : ""}>
       <header>
@@ -1531,20 +1582,36 @@ function App() {
                 <>
                   <span>
                     Sandbox <code>{l.id.slice(0, 8)}</code>
+                    {l.resumed ? " · resumed" : ""}
                   </span>
                   <span>
-                    {aiStatus?.mode === "live-ai"
-                      ? `LIVE AI · ${aiStatus.provider_name} · ${aiStatus.model}`
-                      : aiStatus?.hosted_ai_enabled
-                        ? `AI ready · ${aiStatus.provider_name} · ${aiStatus.model}`
-                        : "Offline deterministic"}
+                    {aiStatus?.mode === "offline-fallback"
+                      ? "Offline fallback"
+                      : aiStatus?.mode === "live-ai"
+                        ? `LIVE AI · ${aiStatus.provider_name} · ${aiStatus.model}`
+                        : aiStatus?.hosted_ai_enabled
+                          ? `LIVE AI default · ${aiStatus.provider_name} · ${aiStatus.model}`
+                          : "Offline deterministic"}
                   </span>
                   <span>{online} online</span>
+                  <span>
+                    Idle TTL {Math.ceil((l.status!.idle_timeout_secs || 900) / 60)}m · in-memory
+                  </span>
                 </>
               )}
             </div>
           </div>
           <div className="tools">
+            {ready && (
+              <button
+                className="secondaryBtn"
+                disabled={!!l.busy}
+                onClick={endNow}
+              >
+                <Square />
+                End session
+              </button>
+            )}
             <button disabled={!!l.busy} onClick={reset}>
               <RefreshCw />
               New sandbox
@@ -1576,7 +1643,7 @@ function App() {
           </div>
         )}
         {ready && tab === 0 && (
-          <CommandComposer l={l} useAi={false} demoToken="" />
+          <CommandComposer l={l} useAi={defaultUseAi} demoToken="" />
         )}
         {waiting && <VacancyBanner key={l.status!.current.waiting_for} l={l} />}
         {running && (
@@ -1607,8 +1674,24 @@ function App() {
           <div className="blank">
             <Knot />
             <h2>
-              {l.error ? "Sandbox unavailable" : "Opening isolated sandbox…"}
+              {l.sessionEnded
+                ? "Sandbox session ended"
+                : l.error
+                  ? "Sandbox unavailable"
+                  : "Opening isolated sandbox…"}
             </h2>
+            {l.sessionEnded && (
+              <>
+                <p>
+                  Workers were stopped and the session cookie was cleared. Start
+                  a fresh sandbox whenever you are ready.
+                </p>
+                <button className="primary" onClick={reset}>
+                  <RefreshCw />
+                  Open new sandbox
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <>
@@ -1627,6 +1710,8 @@ function App() {
                       choose={setMissionDomain}
                       fixture={missionFixture}
                       pick={setMissionFixture}
+                      aiMode={aiMode}
+                      setAiMode={setAiMode}
                       start={start}
                     />
                   ) : (

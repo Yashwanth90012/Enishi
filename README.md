@@ -203,12 +203,26 @@ Send STOP promptly or omit it and wait for completion. The API adds 500 ms betwe
 
 ## Reasoning modes
 
-Offline is the default even when a provider key exists. The live observatory also supports an opt-in, server-gated **LIVE AI** mode using Groq's OpenAI-compatible API (`ENISHI_LLM_BASE_URL=https://api.groq.com/openai/v1`, `ENISHI_LLM_MODEL=openai/gpt-oss-120b`, `ENISHI_LLM_API_KEY`, `ENISHI_ENABLE_HOSTED_AI=1`, optional `ENISHI_AI_DEMO_TOKEN`) with strict per-session/global call budgets, concurrency limits, structured JSON schemas, and independent server verification of every claim, ID, score, and calculation. API keys stay strictly server-side (never in worker args, frontend code, logs, or receipts). See [docs/LIVE.md](docs/LIVE.md) and [docs/AI_LOG.md](docs/AI_LOG.md) for the verified 9-call Groq validation and free-tier quota limits. For the legacy CLI flag `--approve-deepseek`, set `DEEPSEEK_API_KEY` and `DEEPSEEK_MODEL` in the process environment. No `.env` file is read. See [.env.example](.env.example).
+When `ENISHI_LLM_API_KEY` (or `DEEPSEEK_API_KEY`) and `ENISHI_LLM_MODEL` are configured in the server environment (for example Groq's OpenAI-compatible API: `ENISHI_LLM_BASE_URL=https://api.groq.com/openai/v1`, `ENISHI_LLM_MODEL=openai/gpt-oss-120b`), **LIVE AI is the default planning and reasoning mode** — normal demo users do **not** need to enter a token. To protect free quotas with zero paid overages, the server enforces strict limits:
+- `ENISHI_AI_BUDGET_PER_SESSION` (default `8`, clamped `0..=16`)
+- `ENISHI_AI_IP_BUDGET` (default `16`/hour per IP, clamped `0..=64`; reads rightmost `X-Forwarded-For` hop only when `ENISHI_HOSTED=1` or `ENISHI_TRUST_PROXY=1`)
+- `ENISHI_AI_MAX_CONCURRENT` (default `2`, clamped `1..=4`, plus per-session single-flight)
+- `ENISHI_AI_GLOBAL_BUDGET` (default `32` per process lifetime, clamped `0..=100`)
 
-The adapter sends a generic planning request to DeepSeek's chat completions endpoint. Only a closed JSON object containing a valid first task and a short explanation is accepted. Both documents are still required. A failed request or invalid plan halts the run. Live inference was not exercised during development.
+Set `ENISHI_ENABLE_HOSTED_AI=0` to force offline-only mode, or `ENISHI_REQUIRE_DEMO_TOKEN=1` alongside `ENISHI_AI_DEMO_TOKEN` to re-enable optional token gating. API keys stay strictly server-side (never in worker args, browser storage, frontend bundles, logs, or receipts).
+
+On provider outage, timeout, HTTP 429 rate limit, exhausted session/IP/global quota, or invalid planning JSON, ENISHI **automatically falls back to the supported offline deterministic planner** and surfaces the exact fallback reason in the UI and signed event log. Unsupported requests halt safely for human review with no reputation awarded. Schema-valid model outputs that contradict verified source evidence (such as a wrong score or unit-vs-total price mismatch) are still rejected by the independent verifier.
+
+For the legacy CLI flag `--approve-deepseek`, set `DEEPSEEK_API_KEY` and `DEEPSEEK_MODEL` in the process environment. No `.env` file is read. See [.env.example](.env.example).
+
+## Session resumption and lifecycle
+
+Browser sessions use an opaque, server-issued `HttpOnly; SameSite=Lax` cookie scoped to `Path=/live` (plus `Secure` automatically on HTTPS / `ENISHI_HOSTED=1`). Refreshing or navigating away does **not** close the sandbox: the frontend calls `POST /live/resume` and restores registered agent identities, capability attestations, reputation scores, paused/offline states, completed missions, receipts, and logs in the same server-side session. **No admin secrets, private keys, or API keys are ever stored in `localStorage` or `sessionStorage`.** Offline or paused agents remain retained and are visibly distinguished from deleted/ended sessions.
+
+Sessions expire automatically after bounded idle inactivity (`ENISHI_SESSION_IDLE_SECS`, default `900` s / `15` min, clamped `5..=3600` s; absolute lifetime `1` hour) or immediately on explicit **End session** / **New sandbox** controls, which stop child workers and clear the cookie. Separate browser contexts remain strictly isolated.
 
 ## Scope
 
 [Architecture and trust boundaries](docs/ARCHITECTURE.md) · [Synthetic fixtures](fixtures/orders.json) · [AI assistance log](docs/AI_LOG.md)
 
-The offline CLI uses in-process identities. The live API and observatory use private worker keys and session-scoped HTTP credentials. Reputation persists across workflows within one live session. State is in memory and the receipt authority rotates on restart. On the free-tier Render deployment at https://enishi-observatory.onrender.com, deterministic offline judging is default and open with no token required; optional **LIVE AI** (Groq `openai/gpt-oss-120b`) is gated behind a private server-issued demo token with strict per-session (`8`) and process-lifetime (`32`) call budgets. First load after idle may take 30–60 seconds due to free-tier cold start. No database, paid plan, or payment integration is included.
+The offline CLI uses in-process identities. The live API and observatory use private worker keys and session-scoped HTTP credentials. Reputation persists across workflows within one live session. **Important:** state is strictly in memory and the receipt authority rotates on restart — **Render process restarts and redeploys reset all in-memory sessions, registered agents, reputation, and receipts** unless durable persistence is implemented. On the free-tier Render deployment at https://enishi-observatory.onrender.com, first load after idle may take 30–60 seconds due to free-tier cold start. No database, paid plan, or payment integration is included.

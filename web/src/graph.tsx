@@ -144,6 +144,8 @@ export function describe({ kind, detail: d }: EventRow) {
       );
     case "ai_error":
       return who + " · AI error · " + d.reason;
+    case "ai_fallback":
+      return who + " · Fallback to offline · " + d.reason;
     default:
       return kind;
   }
@@ -208,7 +210,10 @@ export function isThreat(e: EventRow) {
 
 export function AiTrace({ events }: { events: EventRow[] }) {
   const rows = events.filter(
-    (e) => e.kind === "ai_call" || e.kind === "ai_error",
+    (e) =>
+      e.kind === "ai_call" ||
+      e.kind === "ai_error" ||
+      e.kind === "ai_fallback",
   );
   if (!rows.length) return null;
   return (
@@ -216,7 +221,7 @@ export function AiTrace({ events }: { events: EventRow[] }) {
       <div className="row">
         <h3>
           <Activity />
-          LIVE AI collaboration trace
+          AI collaboration trace
         </h3>
         <small>
           {rows.filter((r) => r.kind === "ai_call").length} model calls
@@ -226,12 +231,13 @@ export function AiTrace({ events }: { events: EventRow[] }) {
         {rows.map((e) => {
           const d = e.detail;
           const isErr = e.kind === "ai_error";
+          const isFb = e.kind === "ai_fallback";
           return (
             <div
               key={e.hash}
               className={
                 "discRow aiRow " +
-                (isErr || !d.verified ? "rejected" : "chosen")
+                (isErr || isFb || !d.verified ? "rejected" : "chosen")
               }
             >
               <div>
@@ -239,8 +245,8 @@ export function AiTrace({ events }: { events: EventRow[] }) {
                   {d.actor} · {d.stage}
                 </b>
                 <small>
-                  {d.provider} · {d.model}
-                  {!isErr && (
+                  {d.provider || "Planner"}{d.model ? " · " + d.model : ""}
+                  {!isErr && !isFb && (
                     <>
                       {" "}
                       · {d.latency_ms} ms · {d.prompt_tokens}→
@@ -249,22 +255,36 @@ export function AiTrace({ events }: { events: EventRow[] }) {
                   )}
                 </small>
                 <p className="aiSummary">
-                  {isErr ? d.reason : d.verified_summary || d.summary}
+                  {isFb
+                    ? "Automatic fallback to deterministic offline planner: " +
+                      d.reason
+                    : isErr
+                      ? d.reason
+                      : d.verified_summary || d.summary}
                 </p>
-                {!isErr && d.model_explanation && (
+                {!isErr && !isFb && d.model_explanation && (
                   <small className="unverifiedNote">
                     <b>Unverified model note:</b> {d.model_explanation}
                   </small>
                 )}
-                {!isErr && d.prose_warning && (
+                {!isErr && !isFb && d.prose_warning && (
                   <small className="proseWarn">{d.prose_warning}</small>
                 )}
               </div>
               <div className="discRight">
                 <span
-                  className={"pill " + (isErr || !d.verified ? "no" : "ok")}
+                  className={
+                    "pill " +
+                    (isFb ? "warn" : isErr || !d.verified ? "no" : "ok")
+                  }
                 >
-                  {isErr ? "error" : d.verified ? "verified" : "rejected"}
+                  {isFb
+                    ? "fallback"
+                    : isErr
+                      ? "error"
+                      : d.verified
+                        ? "verified"
+                        : "rejected"}
                 </span>
               </div>
             </div>
@@ -747,15 +767,39 @@ export function Passport({
           <div>
             <h2>{displayName(role, live.status!.agents)}</h2>
             <small>
-              {w?.state || "OFFLINE"} {p && " · " + p.owner}
+              {w?.paused
+                ? "PAUSED (retained)"
+                : w?.state === "OFFLINE" && w?.registered
+                  ? "OFFLINE (retained)"
+                  : w?.state || "OFFLINE"}
+              {p && " · " + p.owner}
             </small>
           </div>
-          <span className={"pill " + (w?.state === "ONLINE" ? "ok" : "muted")}>
-            {w?.state || "OFFLINE"}
+          <span
+            className={
+              "pill " +
+              (w?.state === "ONLINE"
+                ? "ok"
+                : w?.paused
+                  ? "warn"
+                  : "muted")
+            }
+          >
+            {w?.paused
+              ? "PAUSED"
+              : w?.state || "OFFLINE"}
           </span>
         </div>
         {m ? (
           <>
+            {w?.state !== "ONLINE" && (
+              <p>
+                <small>
+                  Agent record retained in this sandbox (not deleted)
+                  {w?.offline_reason ? " · " + w.offline_reason : ""}.
+                </small>
+              </p>
+            )}
             <div className="pairs">
               {[
                 ["Key-bound ID", p.id],

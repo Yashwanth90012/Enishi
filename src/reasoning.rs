@@ -36,6 +36,7 @@ impl Plan {
 #[derive(Clone, Debug, Serialize)]
 pub struct ReasoningStatus {
     pub mode: &'static str,
+    pub default_mode: &'static str,
     pub provider_configured: bool,
     pub provider_name: Option<String>,
     pub hosted_ai_enabled: bool,
@@ -43,6 +44,8 @@ pub struct ReasoningStatus {
     pub demo_token_required: bool,
     pub calls_used: u32,
     pub calls_budget: u32,
+    pub ip_used: u32,
+    pub ip_budget: u32,
     pub global_used: u32,
     pub global_budget: u32,
 }
@@ -77,10 +80,12 @@ pub struct ProviderConfig {
     pub provider_name: String,
     pub hosted_enabled: bool,
     pub budget_per_session: u32,
+    pub budget_per_ip: u32,
     pub global_budget: u32,
     pub max_concurrent: usize,
     pub timeout_secs: u64,
     demo_token: Option<String>,
+    require_demo_token: bool,
 }
 
 struct StructuredReq<'a> {
@@ -114,17 +119,27 @@ impl ProviderConfig {
             return None;
         }
         let provider_name = infer_provider_name(&base_url);
-        let hosted_enabled = std::env::var("ENISHI_ENABLE_HOSTED_AI").as_deref() == Ok("1");
+        // Default to LIVE AI whenever a server-side key + model are configured,
+        // unless explicitly disabled via ENISHI_ENABLE_HOSTED_AI=0.
+        let hosted_enabled = !matches!(
+            std::env::var("ENISHI_ENABLE_HOSTED_AI").as_deref(),
+            Ok("0") | Ok("false")
+        );
         let budget_per_session = std::env::var("ENISHI_AI_BUDGET_PER_SESSION")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
-            .map(|n| n.min(8))
+            .map(|n| n.min(16))
             .unwrap_or(if hosted_enabled { 8 } else { 0 });
+        let budget_per_ip = std::env::var("ENISHI_AI_IP_BUDGET")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .map(|n| n.min(64))
+            .unwrap_or(if hosted_enabled { 16 } else { 0 });
         let global_budget = std::env::var("ENISHI_AI_GLOBAL_BUDGET")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
             .map(|n| n.min(100))
-            .unwrap_or(if hosted_enabled { 24 } else { 0 });
+            .unwrap_or(if hosted_enabled { 32 } else { 0 });
         let max_concurrent = std::env::var("ENISHI_AI_MAX_CONCURRENT")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
@@ -138,6 +153,9 @@ impl ProviderConfig {
         let demo_token = std::env::var("ENISHI_AI_DEMO_TOKEN")
             .ok()
             .filter(|s| !s.trim().is_empty());
+        // Normal demo users no longer need a token; enforce only if explicitly opted in.
+        let require_demo_token = std::env::var("ENISHI_REQUIRE_DEMO_TOKEN").as_deref() == Ok("1")
+            && demo_token.is_some();
         Some(Self {
             api_key,
             model,
@@ -145,10 +163,12 @@ impl ProviderConfig {
             provider_name,
             hosted_enabled,
             budget_per_session,
+            budget_per_ip,
             global_budget,
             max_concurrent,
             timeout_secs,
             demo_token,
+            require_demo_token,
         })
     }
 
@@ -165,18 +185,30 @@ impl ProviderConfig {
             provider_name: "MockProvider".into(),
             hosted_enabled: true,
             budget_per_session: 8,
-            global_budget: 24,
+            budget_per_ip: 16,
+            global_budget: 32,
             max_concurrent: 2,
             timeout_secs: timeout_secs.clamp(1, 10),
             demo_token: None,
+            require_demo_token: false,
         })
     }
 
+    pub fn with_budgets(mut self, session: u32, ip: u32, global: u32) -> Self {
+        self.budget_per_session = session;
+        self.budget_per_ip = ip;
+        self.global_budget = global;
+        self
+    }
+
     pub fn requires_demo_token(&self) -> bool {
-        self.demo_token.is_some()
+        self.require_demo_token
     }
 
     pub fn verify_demo_token(&self, supplied: Option<&str>) -> bool {
+        if !self.require_demo_token {
+            return true;
+        }
         match &self.demo_token {
             None => true,
             Some(expected) => {
@@ -192,6 +224,13 @@ impl ProviderConfig {
         }
     }
 
+    pub fn ai_active(&self) -> bool {
+        self.hosted_enabled
+            && self.budget_per_session > 0
+            && self.budget_per_ip > 0
+            && self.global_budget > 0
+    }
+
     pub fn endpoint(&self) -> String {
         format!("{}/chat/completions", self.base_url)
     }
@@ -204,26 +243,29 @@ impl ProviderConfig {
         cfg: Option<&ProviderConfig>,
         active_mode: &'static str,
         calls_used: u32,
+        ip_used: u32,
         global_counter: &AtomicU32,
     ) -> ReasoningStatus {
         let global_used = global_counter.load(Ordering::Relaxed);
         match cfg {
-            Some(c) if c.hosted_enabled && c.budget_per_session > 0 && c.global_budget > 0 => {
-                ReasoningStatus {
-                    mode: active_mode,
-                    provider_configured: true,
-                    provider_name: Some(c.provider_name.clone()),
-                    hosted_ai_enabled: true,
-                    model: Some(c.model.clone()),
-                    demo_token_required: c.requires_demo_token(),
-                    calls_used,
-                    calls_budget: c.budget_per_session,
-                    global_used,
-                    global_budget: c.global_budget,
-                }
-            }
+            Some(c) if c.ai_active() => ReasoningStatus {
+                mode: active_mode,
+                default_mode: "live-ai",
+                provider_configured: true,
+                provider_name: Some(c.provider_name.clone()),
+                hosted_ai_enabled: true,
+                model: Some(c.model.clone()),
+                demo_token_required: c.requires_demo_token(),
+                calls_used,
+                calls_budget: c.budget_per_session,
+                ip_used,
+                ip_budget: c.budget_per_ip,
+                global_used,
+                global_budget: c.global_budget,
+            },
             Some(c) => ReasoningStatus {
                 mode: active_mode,
+                default_mode: "offline",
                 provider_configured: true,
                 provider_name: Some(c.provider_name.clone()),
                 hosted_ai_enabled: false,
@@ -231,11 +273,14 @@ impl ProviderConfig {
                 demo_token_required: c.requires_demo_token(),
                 calls_used,
                 calls_budget: 0,
+                ip_used,
+                ip_budget: 0,
                 global_used,
                 global_budget: 0,
             },
             None => ReasoningStatus {
                 mode: active_mode,
+                default_mode: "offline",
                 provider_configured: false,
                 provider_name: None,
                 hosted_ai_enabled: false,
@@ -243,6 +288,8 @@ impl ProviderConfig {
                 demo_token_required: false,
                 calls_used: 0,
                 calls_budget: 0,
+                ip_used: 0,
+                ip_budget: 0,
                 global_used: 0,
                 global_budget: 0,
             },

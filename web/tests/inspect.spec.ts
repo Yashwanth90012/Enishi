@@ -28,6 +28,12 @@ test("autonomous enrollment and cleanup", async ({ page }) => {
     animations: "disabled",
   });
   if (before !== undefined) await expect.poll(processes).toBe(before + 6);
-  await page.goto("about:blank");
+  // Refresh preserves enrolled workers; explicit End session reaps them.
+  await page.reload();
+  await expect(page.getByText("6 registered")).toBeVisible({ timeout: 20000 });
+  if (before !== undefined) await expect.poll(processes).toBe(before + 6);
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "End session", exact: true }).click();
+  await expect(page.getByText("Sandbox session ended")).toBeVisible();
   if (before !== undefined) await expect.poll(processes).toBe(before);
 });

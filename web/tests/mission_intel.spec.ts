@@ -66,6 +66,8 @@ test("team composer, baseline comparison, and verified trust replay", async ({
   await p.getByRole("button", { name: "Verify & load replay" }).click();
   await expect(p.locator(".replayLock")).toContainText("Replay locked:");
 
-  await p.goto("about:blank");
+  p.once("dialog", (d) => d.accept());
+  await p.getByRole("button", { name: "End session", exact: true }).click();
+  await expect(p.getByText("Sandbox session ended")).toBeVisible();
   expect(errors).toEqual([]);
 });

@@ -123,7 +123,9 @@ test("judge journey", async ({ page: p }) => {
   await expect(p.locator(".legend").getByText("6 online")).toBeVisible({
     timeout: 30000,
   });
-  await p.goto("about:blank");
+  p.once("dialog", (d) => d.accept());
+  await click(p, "End session");
+  await expect(p.getByText("Sandbox session ended")).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -149,7 +151,9 @@ test("alternative evidence and abstention", async ({ page: p }) => {
     await completed(p);
     await expect(p.locator(".result")).toContainText(response);
   }
-  await p.goto("about:blank");
+  p.once("dialog", (d) => d.accept());
+  await click(p, "End session");
+  await expect(p.getByText("Sandbox session ended")).toBeVisible();
 });
 
 test("mobile, isolation, cleanup and safe halt", async ({
@@ -198,7 +202,15 @@ test("mobile, isolation, cleanup and safe halt", async ({
   expect(
     await p.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(390);
-  await p.goto("about:blank");
+  // Navigating away/refreshing keeps session alive until explicit End session or idle expiry.
+  await p.reload();
+  await expect(p.getByText("7 registered")).toBeVisible({ timeout: 20000 });
+  await expect(p.locator(".meta")).toContainText("resumed");
+  await expect(p.locator(".roster")).toContainText("paused · retained");
+  expect((await op(a.session, a.admin, { op: "status" })).status()).toBe(200);
+  p.once("dialog", (d) => d.accept());
+  await p.getByRole("button", { name: "End session", exact: true }).click();
+  await expect(p.getByText("Sandbox session ended")).toBeVisible();
   await expect
     .poll(async () => (await op(a.session, a.admin, { op: "status" })).status())
     .toBe(403);

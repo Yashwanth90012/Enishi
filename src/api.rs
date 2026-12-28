@@ -99,9 +99,14 @@ fn build(port: u16) -> Router {
             post(verify_receipt).layer(DefaultBodyLimit::max(512 * 1024)),
         );
     if std::env::var("ENISHI_HOSTED").as_deref() == Ok("1") {
+        let mode = if crate::reasoning::ProviderConfig::from_env().is_some_and(|c| c.ai_active()) {
+            "live-ai"
+        } else {
+            "offline"
+        };
         return live.route(
             "/health",
-            get(|| async { Json(json!({"status":"ok","reasoning":"offline"})) }),
+            get(move || async move { Json(json!({"status":"ok","reasoning":mode})) }),
         );
     }
     Router::new()
@@ -149,6 +154,7 @@ async fn agent_manifest() -> impl axum::response::IntoResponse {
             "manifest": "/.well-known/enishi-agent.json",
             "health": "/health",
             "create_session": "/live",
+            "resume_session": "/live/resume",
             "enroll": "/live/{session}/enroll",
             "message": "/live/{session}/message",
             "control": "/live/{session}/control",
@@ -170,7 +176,7 @@ async fn agent_manifest() -> impl axum::response::IntoResponse {
             "No self-attestation: capabilities enter discovery only after passing server-checked challenges.",
             "Single-use scoped invite ticket passed via stdin or ENISHI_INVITE_TICKET env var only.",
             "No external posting or human contact; isolated in-memory sandbox sessions only.",
-            "Deterministic offline reasoning is default; hosted AI requires explicit server opt-in and demo token."
+            "Groq LIVE AI is default when configured server-side under strict session/IP/concurrency/global limits; provider errors automatically fall back to deterministic offline planning."
         ]
     });
     (

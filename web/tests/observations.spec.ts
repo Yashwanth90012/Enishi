@@ -142,6 +142,11 @@ test("unseen claim, recruitment, variable teams, observed outputs and live attac
     expect(errors).toEqual([]);
   } finally {
     child.kill();
-    await p.goto("about:blank");
+    await request
+      .post("/live/" + session + "/control", {
+        headers: { Authorization: "Bearer " + admin },
+        data: { op: "close" },
+      })
+      .catch(() => {});
   }
 });
