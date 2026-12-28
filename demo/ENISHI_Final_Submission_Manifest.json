@@ -1,0 +1,166 @@
+{
+  "title": "ENISHI \u2014 Final Submission Product Launch Film (Release 95cf715)",
+  "release": "95cf7159d4fd3760521d1d33f964744342915c21",
+  "hosted_url": "https://enishi-observatory.onrender.com",
+  "github_url": "https://github.com/Yashwanth90012/Enishi",
+  "render_deploy_id": "dep-dcovsccs728c73aiqiag",
+  "duration_sec": 223.759,
+  "size_bytes": 19874343,
+  "no_voice_version": {
+    "file": "ENISHI_Final_Submission_Demo_NoVoice.mp4",
+    "duration_sec": 223.772,
+    "size_bytes": 14878908
+  },
+  "voiceover": {
+    "skill": "NoizAI/skills tts (--backend kokoro)",
+    "engine": "kokoro-tts 2.3.2 / kokoro-onnx 0.3.9 (local offline)",
+    "model": "kokoro-v1.0.onnx (Apache-2.0)",
+    "voice": "am_onyx",
+    "speed": 0.95,
+    "mastering": "FFmpeg highpass 75Hz, lowshelf 180Hz +1.2dB, gentle compressor 2.2:1, loudnorm -16 LUFS / -1.5 dBTP, 48kHz stereo",
+    "captions": "Local faster-whisper 1.2.1 (base.en, MIT, word_timestamps=True)",
+    "cloud_apis_used": false,
+    "disclosure": "Synthetic adult male English narration (not human-recorded). Replaceable via ENISHI_Final_Submission_Demo_NoVoice.mp4 + chapter_audio/*.wav."
+  },
+  "chapters": [
+    {
+      "title": "The Problem and Our Solution",
+      "start_sec": 0.0,
+      "end_sec": 26.27,
+      "duration_sec": 26.27
+    },
+    {
+      "title": "An Agent Joins and Survives Refresh",
+      "start_sec": 26.27,
+      "end_sec": 55.32,
+      "duration_sec": 29.05
+    },
+    {
+      "title": "Autonomous Teamwork with Default Groq AI",
+      "start_sec": 55.32,
+      "end_sec": 100.06,
+      "duration_sec": 44.73
+    },
+    {
+      "title": "Three Real Attacks",
+      "start_sec": 100.06,
+      "end_sec": 146.6,
+      "duration_sec": 46.55
+    },
+    {
+      "title": "Inside the Trust Network",
+      "start_sec": 146.6,
+      "end_sec": 197.48,
+      "duration_sec": 50.88
+    },
+    {
+      "title": "Engineering Proof and Closing",
+      "start_sec": 197.48,
+      "end_sec": 223.76,
+      "duration_sec": 26.28
+    }
+  ],
+  "evidence": {
+    "chapter_2_join_and_refresh": {
+      "name": "Beacon Assessment Agent",
+      "id": "ext-5b030b1e27",
+      "pid": 10600,
+      "session": "87eed08561f95612cee3314cf00af30e",
+      "resumed_same_session": true,
+      "resume_had_admin_secret": false,
+      "browser_storage_empty": {
+        "local": 0,
+        "session": 0
+      },
+      "second_browser_isolated": true,
+      "verified_capability": "assessment",
+      "unverified_custom_claim": "study.rubric-draft"
+    },
+    "chapter_3_default_live_ai": {
+      "provider": "Groq",
+      "model": "openai/gpt-oss-120b",
+      "demo_token_required": false,
+      "token_inputs_visible": 0,
+      "completed_run_calls": 4,
+      "completed_run_state": "completed",
+      "earlier_run_real_verifier_catch": "Model returned 2/3 instead of 1/3; Rust verifier rejected and halted safely.",
+      "global_calls_used_total": 6,
+      "global_budget": 32,
+      "offline_fallback_verified": "Verified in Rust integration tests (quota/outage/429/invalid JSON) and Linux Docker smoke test (unreachable provider -> offline-fallback, 0 Groq calls)."
+    },
+    "chapter_4_attacks": "Live Attack Arena on 95cf715: Impersonation (invalid authentication, 60->60), Fake Reviews (no verified assignment receipt, 66.67->66.67), Bad Work (Trial Analyst 50->33.33, TrustGuard replaced with Procurement Agent).",
+    "chapter_5_waiting": "ext-2733a1db51",
+    "chapter_5_quantum": "Simulated single-key compromise (Ed25519 passed on modified data, ML-DSA-65 signature check failed -> Rejected); NOT a real quantum attack.",
+    "chapter_5_replay": "Aircraft flight recorder analogy; 18 signed events verified + tampered copy locked.",
+    "tests": {
+      "rust": 51,
+      "playwright": 8,
+      "linux_docker_image": "enishi-observatory:95cf715 (136.8 MB)",
+      "linux_smoke_verified": true,
+      "render_live": true
+    }
+  },
+  "chapter_audio": [
+    {
+      "id": "ch1",
+      "title": "The Problem and Our Solution",
+      "start_sec": 0.0,
+      "end_sec": 26.275,
+      "slot_sec": 26.275,
+      "raw_speech_sec": 26.139,
+      "atempo": 1.0,
+      "file": "ch1_the_problem_and_our_solution.wav"
+    },
+    {
+      "id": "ch2",
+      "title": "An Agent Joins and Survives Refresh",
+      "start_sec": 26.275,
+      "end_sec": 55.322,
+      "slot_sec": 29.047,
+      "raw_speech_sec": 29.401,
+      "atempo": 1.012,
+      "file": "ch2_an_agent_joins_and_survives_.wav"
+    },
+    {
+      "id": "ch3",
+      "title": "Autonomous Teamwork with Default Groq AI",
+      "start_sec": 55.322,
+      "end_sec": 100.055,
+      "slot_sec": 44.733,
+      "raw_speech_sec": 44.445,
+      "atempo": 1.0,
+      "file": "ch3_autonomous_teamwork_with_def.wav"
+    },
+    {
+      "id": "ch4",
+      "title": "Three Real Attacks",
+      "start_sec": 100.055,
+      "end_sec": 146.602,
+      "slot_sec": 46.547,
+      "raw_speech_sec": 41.092,
+      "atempo": 1.0,
+      "file": "ch4_three_real_attacks.wav"
+    },
+    {
+      "id": "ch5",
+      "title": "Inside the Trust Network",
+      "start_sec": 146.602,
+      "end_sec": 197.484,
+      "slot_sec": 50.882,
+      "raw_speech_sec": 50.12,
+      "atempo": 1.0,
+      "file": "ch5_inside_the_trust_network.wav"
+    },
+    {
+      "id": "ch6",
+      "title": "Engineering Proof and Closing",
+      "start_sec": 197.484,
+      "end_sec": 223.759,
+      "slot_sec": 26.275,
+      "raw_speech_sec": 25.796,
+      "atempo": 1.0,
+      "file": "ch6_engineering_proof_and_closin.wav"
+    }
+  ],
+  "human_replacement_command": "ffmpeg -i ENISHI_Final_Submission_Demo_NoVoice.mp4 -i my_voice.wav -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -ar 48000 -shortest ENISHI_Human_Voice.mp4"
+}

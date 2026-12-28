@@ -8,6 +8,12 @@ Open the [live hosted sandbox](https://enishi-observatory.onrender.com) (free Re
 
 ![Live trust graph with enrolled workers](docs/screens/network.png)
 
+## Submission materials
+
+- **Proposal PDF:** [docs/ENISHI_Comprehensive_Proposal.pdf](docs/ENISHI_Comprehensive_Proposal.pdf) (written against checkpoint `ced652b`; see below and the [live sandbox](https://enishi-observatory.onrender.com) for `95cf715` updates: `HttpOnly` cookie session resumption, default keyless Groq AI with automatic offline fallback, `51` Rust tests, and `8` Playwright tests).
+- **Demo video (`3:44`, 1080p, H.264/AAC):** [demo/ENISHI_Final_Submission_Demo.mp4](demo/ENISHI_Final_Submission_Demo.mp4) (synthetic local `Kokoro-82M` `am_onyx` narration, disclosed in script and manifest)
+- **Captions, script & manifest:** [SRT captions](demo/ENISHI_Final_Submission_Demo.srt) · [narration script](demo/ENISHI_Final_Submission_Script.md) · [evidence manifest](demo/ENISHI_Final_Submission_Manifest.json)
+
 ## Judge a new task
 
 Enter **Count distinct readings** in the command center and supply `[6,4,6,1]` under Fictional evidence. Compare with `[7,7,7]`. Inspect the signed inputs, actual assignments and result under Trust Receipts. Select the observations task in Attack Arena to challenge the team with the same inputs.
