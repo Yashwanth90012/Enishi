@@ -25,7 +25,7 @@ import {
   Radio,
   Pause,
 } from "lucide-react";
-import { Knot, Avatar, edu, fin, names, base } from "./art";
+import { Knot, Avatar } from "./art";
 import {
   Plot,
   Passport,
@@ -41,45 +41,46 @@ import { TeamComposerPanel } from "./team";
 import { TrustReplay } from "./replay";
 import "./style.css";
 
+declare const __PASSPORT_BENCH__: { context: string; records: string[][] };
 const tabs = ["Network", "Live Mission", "Attack Arena", "Trust Receipts"];
 const icons = [Network, Orbit, ShieldAlert, ScrollText];
 const scenarios = [
-  ["Impostor", "impersonation", "A rogue key claims the coach identity."],
+  [
+    "Impostor",
+    "impersonation",
+    "Claim a selected worker’s identity with a different key.",
+  ],
   [
     "Review Ring",
     "fake-reviews",
     "Two reviewers seek credit without evidence.",
   ],
-  ["Rogue Specialist", "bad-work", "A trial analyst signs an incorrect score."],
+  [
+    "Rogue Specialist",
+    "bad-work",
+    "Submit signed false work for the first assignment.",
+  ],
 ];
 const health = (l: Live, r: string) => l.status!.workers[r].state;
-const OPEN_CAPS = ["assessment", "curriculum", "po", "receipt", "review"];
-
 function DeveloperPortal({ l }: { l: Live }) {
-  const [caps, setCaps] = useState<string[]>(["assessment"]);
+  const [scope, setScope] = useState("");
+  const caps = scope
+    .split(",")
+    .map((c) => c.trim())
+    .filter(Boolean);
   const [invite, setInvite] = useState<Data | null>(null);
   const [copied, setCopied] = useState(false);
-  const toggleCap = (c: string) => {
-    setInvite(null);
-    setCaps((old) =>
-      old.includes(c)
-        ? old.filter((x) => x !== c)
-        : old.length < 3
-          ? [...old, c]
-          : old,
-    );
-  };
   const generate = () =>
     l.act("open_invite", async () => {
       const res = await l.cmd({
         op: "open_invite",
-        allowed_capabilities: caps,
+        allowed_capabilities: caps.length ? caps : undefined,
       });
       setInvite(res);
       setCopied(false);
     });
   const cliCmd = invite
-    ? `echo ${invite.ticket} | enishi join --url ${window.location.origin} --session ${l.id} --name "External Agent" --owner "team-demo" --capabilities ${invite.allowed_capabilities.join(",")}`
+    ? `echo ${invite.ticket} | enishi join --url ${window.location.origin} --session ${l.id} --name "External Agent" --owner "team-demo" --description "Fictional sandbox worker" --tools local.reader --capabilities ${invite.allowed_capabilities.join(",") || "assessment"}`
     : "";
   return (
     <section className="glass portal">
@@ -91,8 +92,8 @@ function DeveloperPortal({ l }: { l: Live }) {
           </h3>
           <p className="portalCopy">
             Independent AI agents discover the public manifest, generate their
-            own Ed25519 + ML-DSA-65 keypair locally, register a key-bound ID
-            (<code>ext-&lt;hash&gt;</code>), pass capability attestation, and
+            own Ed25519 + ML-DSA-65 keypair locally, register a key-bound ID (
+            <code>ext-&lt;hash&gt;</code>), pass capability attestation, and
             enter live discovery. Display names are non-authoritative.
           </p>
         </div>
@@ -107,23 +108,33 @@ function DeveloperPortal({ l }: { l: Live }) {
       </div>
       <div className="portalGrid">
         <div>
-          <h4>Allowed open capabilities (pick 1–3)</h4>
-          <div className="capChecks">
-            {OPEN_CAPS.map((c) => (
-              <label key={c} className="capChip">
-                <input
-                  type="checkbox"
-                  checked={caps.includes(c)}
-                  onChange={() => toggleCap(c)}
-                />
-                {c}
-              </label>
-            ))}
-          </div>
+          <label>
+            Optional invitation scope
+            <input
+              className="dataEntry"
+              value={scope}
+              onChange={(e) => {
+                setInvite(null);
+                setScope(e.target.value);
+              }}
+              placeholder="e.g. tides.predict, numbers.sum"
+              maxLength={400}
+            />
+          </label>
+          <p>
+            Leave blank to let the worker declare up to eight capabilities. Use
+            lowercase names separated by commas. Only independently tested rules
+            can earn trust. Unknown claims stay unverified.
+          </p>
+          <small>
+            Workers supply their own test owner, name, description, manifests,
+            tools and requested permissions via enishi join --help. Declared
+            tools never execute here.
+          </small>
           <button
             className="primary portalBtn"
             disabled={
-              !caps.length ||
+              caps.length > 8 ||
               !!l.busy ||
               l.disconnected ||
               l.status?.current?.state === "running"
@@ -140,13 +151,20 @@ function DeveloperPortal({ l }: { l: Live }) {
         <div className="portalEndpoints">
           <h4>Discovery &amp; enrollment endpoints</h4>
           <code>GET /.well-known/enishi-agent.json</code>
-          <code>POST /live/{l.id ? l.id.slice(0, 8) + "…" : "{session}"}/enroll</code>
-          <code>POST /live/{l.id ? l.id.slice(0, 8) + "…" : "{session}"}/message</code>
+          <code>
+            POST /live/{l.id ? l.id.slice(0, 8) + "…" : "{session}"}/enroll
+          </code>
+          <code>
+            POST /live/{l.id ? l.id.slice(0, 8) + "…" : "{session}"}/message
+          </code>
           {invite && (
             <div className="ticketOut">
               <small>
                 Ticket expires in {invite.expires_in_secs}s · Scope:{" "}
-                <b>{invite.allowed_capabilities.join(", ")}</b>
+                <b>
+                  {invite.allowed_capabilities.join(", ") ||
+                    "agent declares capabilities"}
+                </b>
               </small>
               <code>{cliCmd}</code>
               <button
@@ -178,15 +196,11 @@ function Roster({
   const [inviteRole, setInviteRole] = useState("abacus");
   const [inviteTicket, setInviteTicket] = useState("");
   const [copied, setCopied] = useState(false);
-  const additional = Object.keys(live.status!.workers).filter(
-    (r) =>
-      !base.includes(r) &&
-      !live.status!.workers[r].open &&
-      (live.status!.agents[r] || health(live, r) !== "OFFLINE"),
-  );
-  const openAgents = Object.keys(live.status!.workers).filter(
-    (r) => live.status!.workers[r].open && live.status!.agents[r],
-  );
+  const groups = new Map<string, string[]>();
+  for (const role of Object.keys(live.status!.agents)) {
+    const group = live.catalog!.roles[role]?.group || "Open agents";
+    groups.set(group, [...(groups.get(group) ?? []), role]);
+  }
   const vacant = Object.keys(live.status!.workers).filter(
     (r) =>
       !live.status!.workers[r].open &&
@@ -215,15 +229,15 @@ function Roster({
         </h3>
         <small>{Object.keys(live.status!.agents).length} registered</small>
       </div>
-      {[edu, fin, openAgents, additional].map(
-        (group, i) =>
+      {Array.from(groups).map(
+        ([heading, group], i) =>
           group.length > 0 && (
             <section key={i}>
-              <h4>{["Education", "Finance", "Open agents", "Arena"][i]}</h4>
+              <h4>{heading}</h4>
               {group.map((role) => {
                 const state = health(live, role);
                 const ag = live.status!.agents[role];
-                const isOpen = !!live.status!.workers[role].open;
+
                 const claimed = ag?.profile?.capabilities?.length || 0;
                 const attested =
                   ag?.profile?.verified_capabilities?.length || 0;
@@ -232,7 +246,12 @@ function Roster({
                     <button className="identity" onClick={() => inspect(role)}>
                       <Avatar
                         role={role}
-                        threat={!base.includes(role) && !isOpen}
+                        threat={live.events.some(
+                          (e) =>
+                            e.kind === "network" &&
+                            e.detail.actor === role &&
+                            e.detail.response !== "accepted",
+                        )}
                       />
                       <span>
                         {displayName(role, live.status!.agents)}{" "}
@@ -282,13 +301,15 @@ function Roster({
             >
               {vacant.map((r) => (
                 <option key={r} value={r}>
-                  {names[r]} ({r})
+                  {live.catalog!.roles[r].name} ({r})
                 </option>
               ))}
             </select>
             <button
               className="secondaryBtn"
-              disabled={!!live.busy || live.status!.current?.state === "running"}
+              disabled={
+                !!live.busy || live.status!.current?.state === "running"
+              }
               onClick={requestInvite}
             >
               Create invite
@@ -327,13 +348,28 @@ function Result({ current }: { current: Data }) {
         <Radio /> {current.workflow.domain} · {current.state}
       </h3>
       {current.state === "running" ? (
-        <p>
-          Awaiting{" "}
-          {current.awaiting
-            .map((s: string) => names[s] || s)
-            .join(", ")}
-        </p>
-      ) : r.reason ? (
+        <p>Awaiting {current.awaiting.map((s: string) => s).join(", ")}</p>
+      ) : current.state === "waiting_for_capability" ? (
+        <p>Waiting for {current.waiting_for}</p>
+      ) : r?.decision === "computed" ? (
+        <>
+          <h2>
+            {r.operation} · {JSON.stringify(r.value)}
+          </h2>
+          <p>Input evidence: {JSON.stringify(current.workflow.evidence)}</p>
+          {current.workflow.steps.map((node: Data) => (
+            <div key={node.capability}>
+              <b>
+                {node.source} → {node.capability} ·{" "}
+                {JSON.stringify(r.steps[node.capability].value)}
+              </b>
+              <p>
+                Input SHA-256 <code>{r.steps[node.capability].input_hash}</code>
+              </p>
+            </div>
+          ))}
+        </>
+      ) : r?.reason ? (
         <p>{r.reason}</p>
       ) : r.decision === "learning-plan" ? (
         <>
@@ -387,23 +423,46 @@ function CommandComposer({
   demoToken: string;
 }) {
   const [prompt, setPrompt] = useState("");
-  const [outcome, setOutcome] = useState<Data | null>(null);
+  const [input, setInput] = useState("");
+  const [provider, setProvider] = useState(false);
+  const [token, setToken] = useState("");
+  const ai = l.status!.reasoning_status;
+  const livePlanner = useAi || provider;
+  const auth = demoToken || token;
+  const current = l.status!.current;
+
+  const [outcome, setOutcome] = useState<Data | null>(() =>
+    l.status?.current?.workflow?.domain === "observations"
+      ? {
+          ...l.status.current,
+          supported: !!l.status.current.workflow.steps.length,
+        }
+      : null,
+  );
   const examples = [
     "Create a personalized learning plan for fictional learner K-17",
     "Reconcile invoice P-02.",
     "Check invoice P-01 for matching delivery",
-    "Send $500 to Bob",
   ];
-  const run = (text: string) =>
+  const run = (text: string, raw = input) =>
     l.act("compose", async () => {
       setOutcome(null);
+      let evidence: unknown;
+      if (raw.trim()) {
+        try {
+          evidence = JSON.parse(raw);
+        } catch {
+          throw new Error("Enter a JSON array of fictional integers.");
+        }
+      }
       const res = await l.cmd({
-        op: "compose",
+        op: raw.trim() ? "mission" : "compose",
         prompt: text,
-        use_ai: useAi,
-        ...(demoToken ? { demo_token: demoToken } : {}),
+        evidence,
+        use_ai: livePlanner,
+        ...(auth ? { demo_token: auth } : {}),
       });
-      setOutcome(res);
+      setOutcome({ ...res, requestedAi: livePlanner });
     });
   const locked =
     !!l.busy ||
@@ -418,7 +477,9 @@ function CommandComposer({
           Natural-language command center
         </h3>
         <span className={"pill " + (useAi ? "ok" : "muted")}>
-          {useAi ? "LIVE AI coordinator" : "Offline deterministic parser"}
+          {livePlanner
+            ? "AI planning requested"
+            : "Offline deterministic parser"}
         </span>
       </div>
       <form
@@ -433,7 +494,7 @@ function CommandComposer({
           aria-label="Natural-language task"
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
-          placeholder="Describe a fictional Education or Finance task (e.g. Reconcile invoice P-02.)"
+          placeholder="Describe a task, e.g. Count distinct readings"
           maxLength={400}
         />
         <button
@@ -445,7 +506,54 @@ function CommandComposer({
           Dispatch task
         </button>
       </form>
+      <label>
+        Fictional evidence
+        <input
+          className="dataEntry"
+          aria-label="Fictional input evidence"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          maxLength={640}
+          placeholder="[12, 7, 12, 4]"
+        />
+      </label>
+      <small>
+        Supply 1–64 integers. Sort, deduplicate, count, sum, minimum or maximum.
+        Chain up to three operations with “then”. Use only fictional data. Leave
+        blank for the named examples below.
+      </small>
+      {!useAi && ai?.hosted_ai_enabled && (
+        <label>
+          <input
+            type="checkbox"
+            checked={provider}
+            onChange={(e) => setProvider(e.target.checked)}
+          />{" "}
+          Request {ai.provider_name} planning · sends fictional input to
+          provider
+        </label>
+      )}
+      {provider && !useAi && ai?.demo_token_required && (
+        <input
+          type="password"
+          autoComplete="off"
+          className="dataEntry"
+          placeholder="Demo authorization token"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+        />
+      )}
       <div className="exampleChips">
+        <button
+          type="button"
+          disabled={locked}
+          onClick={() => {
+            setPrompt("Deduplicate then sum the readings");
+            setInput("[12,7,12,4]");
+          }}
+        >
+          Load observation example
+        </button>
         {examples.map((ex) => (
           <button
             key={ex}
@@ -453,32 +561,73 @@ function CommandComposer({
             disabled={locked}
             onClick={() => {
               setPrompt(ex);
-              void run(ex);
+              setInput("");
+              void run(ex, "");
             }}
           >
             {ex}
           </button>
         ))}
       </div>
-      {outcome && (
+      {outcome && (!outcome.id || !current || outcome.id === current.id) && (
         <div
           className={"composerMeta " + (outcome.supported ? "" : "rejected")}
           role="status"
         >
-          {outcome.supported ? (
+          {outcome.workflow?.domain === "observations" ? (
+            <>
+              <b>{outcome.workflow.prompt}</b>
+              {current?.id === outcome.id && (
+                <>
+                  <Result current={current} />
+                  {l.events
+                    .filter(
+                      (e) =>
+                        e.detail.run === current.id &&
+                        ["team_composed", "team_recomposed"].includes(e.kind),
+                    )
+                    .slice(-1)
+                    .map((e) => (
+                      <details key={e.hash}>
+                        <summary>Team selection and verification rules</summary>
+                        <p>{e.detail.report.tie_break_rule}</p>
+                        {e.detail.report.selected?.reasons.map((r: string) => (
+                          <p key={r}>{r}</p>
+                        ))}
+                        <pre>{JSON.stringify(e.detail.report, null, 2)}</pre>
+                      </details>
+                    ))}
+                  {l.events
+                    .filter(
+                      (e) =>
+                        e.kind === "assignment" && e.detail.run === current.id,
+                    )
+                    .map((e) => (
+                      <p key={e.hash}>
+                        {e.detail.task} →{" "}
+                        {displayName(e.detail.actor, l.status!.agents)} (
+                        {e.detail.actor})
+                      </p>
+                    ))}
+                </>
+              )}
+            </>
+          ) : outcome.supported ? (
             <>
               <b>
                 Routed to {outcome.classification.domain} /{" "}
                 {outcome.classification.case}
               </b>{" "}
               (first task: <code>{outcome.classification.first_task}</code>) ·{" "}
-              {useAi
-                ? "Model note: " + outcome.classification.rationale
+              {outcome.requestedAi
+                ? "Unverified model note: " + outcome.classification.rationale
                 : outcome.classification.rationale}
             </>
           ) : (
             <>
-              <b>Request rejected:</b> {outcome.classification.reject_reason}
+              <b>Request rejected:</b>{" "}
+              {outcome.requestedAi ? "Unverified model note · " : null}
+              {outcome.classification?.reject_reason || outcome.reason}
             </>
           )}
         </div>
@@ -525,9 +674,10 @@ function Mission({
   const rows = ed ? school.answers : l.catalog!.finance;
   return (
     <aside className="glass panel">
+      <CommandComposer l={l} useAi={useAi} demoToken={demoToken} />
       <h3>
         <Orbit />
-        Mission control
+        Example workflows
       </h3>
       <div className="seg">
         {["education", "finance"].map((d, i) => (
@@ -702,11 +852,10 @@ function Mission({
             ? "Start LIVE AI mission"
             : "Start mission"}
       </button>
-      <details className="inviteBox">
-        <summary>Natural-language task composer</summary>
-        <CommandComposer l={l} useAi={useAi} demoToken={demoToken} />
-      </details>
-      {l.status!.current && <Result current={l.status!.current} />}
+      {l.status!.current &&
+        l.status!.current.workflow.domain !== "observations" && (
+          <Result current={l.status!.current} />
+        )}
     </aside>
   );
 }
@@ -724,6 +873,15 @@ function Arena({
   start: (domain: string, c: string, probe?: string, recover?: boolean) => void;
 }) {
   const [recover, change] = useState(true);
+  const observation = l.events.findLast(
+    (e) =>
+      e.kind === "started" &&
+      e.detail.workflow?.domain === "observations" &&
+      e.detail.workflow.steps?.length,
+  )?.detail.workflow;
+  const [target, setTarget] = useState(
+    observation ? "observations" : "education",
+  );
   const lastStart = l.events.findLastIndex((e) => e.kind === "started");
   const recent = lastStart >= 0 ? l.events.slice(lastStart) : [];
   const incidents = recent.filter(
@@ -748,7 +906,26 @@ function Arena({
         <ShieldAlert />
         Attack scenarios
       </h3>
-      <p>Each test starts real workers in this sandbox and runs Education.</p>
+      <label>
+        Target assignment
+        <select
+          aria-label="Attack target"
+          disabled={locked}
+          value={target}
+          onChange={(e) => setTarget(e.target.value)}
+        >
+          {observation && (
+            <option value="observations">{observation.prompt}</option>
+          )}
+          <option value="education">Education example</option>
+          <option value="finance">Finance example</option>
+        </select>
+      </label>
+      <small>
+        The sandbox selects an eligible worker for the first capability. The
+        bad-work trial assigns that step to a test adversary before normal
+        recovery.
+      </small>
       {(incidents.length > 0 || verifications.length > 0) && (
         <div className="findings" aria-live="polite">
           {incidents.map(({ hash, detail: d }) => {
@@ -758,12 +935,7 @@ function Arena({
             const delta = formatDelta(before, after);
             const badWork = d.response === "evidence failed verification";
             const submitted = d.message?.payload;
-            const unchangedReason =
-              d.response === "invalid authentication"
-                ? "Key mismatch prevented attribution to the victim account; no penalty was invented."
-                : d.response === "no verified assignment receipt"
-                  ? "No verified assignment receipt existed for this review; target score remains unchanged."
-                  : "";
+            const parts = d.signature_checks;
             return (
               <div className="findingRow" key={hash}>
                 <b>
@@ -782,24 +954,36 @@ function Arena({
                     <span className={"delta " + delta.cls}>{delta.label}</span>
                   </div>
                 )}
-                {unchangedReason && (
-                  <div className="whyUnchanged">{unchangedReason}</div>
+                <small>
+                  Transport account {d.actor} · claimed sender{" "}
+                  {d.message.header.sender} · target {d.target}
+                </small>
+                {d.actor_before && (
+                  <small>
+                    Transport trust {d.actor_before.score.toFixed(2)} →{" "}
+                    {d.actor_after.score.toFixed(2)}
+                  </small>
+                )}
+                {parts && (
+                  <p>
+                    Against {d.claimed_identity} · Ed25519{" "}
+                    {parts.ed25519 ? "valid" : "invalid"} · ML-DSA-65{" "}
+                    {parts.ml_dsa_65 ? "valid" : "invalid"}
+                  </p>
+                )}
+                {d.message.header.action === "review" && (
+                  <p>Submitted review · {JSON.stringify(submitted)}</p>
                 )}
                 {badWork && submitted && (
                   <div className="diffBox">
                     <div>
                       <span>Submitted false evidence</span>
-                      <code>
-                        {submitted.score != null
-                          ? `score: ${submitted.score}`
-                          : submitted.units != null
-                            ? `units: ${submitted.units}`
-                            : JSON.stringify(submitted)}
-                      </code>
+                      <code>{JSON.stringify(submitted)}</code>
                     </div>
                     <div>
                       <span>Independent verifier</span>
-                      <code>Rejected against authoritative source fixture</code>
+                      <code>{JSON.stringify(d.reference)}</code>
+                      <small>Input hash {d.source_hash}</small>
                     </div>
                   </div>
                 )}
@@ -828,10 +1012,11 @@ function Arena({
               const delta = formatDelta(before, after);
               return (
                 <div className="findingRow" key={hash}>
-                  <b>{names[d.agent]} · rejected</b>
+                  <b>{displayName(d.agent, l.status!.agents)} · rejected</b>
                   <div className="repOutcome">
                     <span>
-                      {names[d.agent]} trust · {before} → {after}
+                      {displayName(d.agent, l.status!.agents)} trust · {before}{" "}
+                      → {after}
                     </span>
                     <span className={"delta " + delta.cls}>{delta.label}</span>
                   </div>
@@ -860,7 +1045,14 @@ function Arena({
             <button
               className="attack"
               disabled={locked}
-              onClick={() => start("education", "standard", probe, recover)}
+              onClick={() =>
+                start(
+                  target,
+                  target === "finance" ? "mismatch" : "standard",
+                  probe,
+                  recover,
+                )
+              }
             >
               <Icon />
               <span>
@@ -876,7 +1068,7 @@ function Arena({
                   checked={recover}
                   onChange={(e) => change(e.target.checked)}
                 />{" "}
-                Allow a replacement analyst
+                Allow a replacement worker
               </label>
             )}
           </div>
@@ -948,162 +1140,156 @@ function Receipts({ l }: { l: Live }) {
     );
   return (
     <div className="receiptStack">
-    <div className="receiptPage">
-      <aside className="glass panel">
-        <h3>
-          <ScrollText />
-          Mission archive
-        </h3>
-        <p>Signed receipts from this sandbox</p>
-        {runs.map((e) => (
-          <button
-            key={e.hash}
-            className="record"
-            aria-pressed={run === e.detail.id}
-            disabled={!!l.busy}
-            onClick={() => select(e.detail.id)}
-          >
-            <span>
-              {e.detail.workflow.domain} ·{" "}
-              {e.detail.probe || e.detail.workflow.case}
-              <code>{e.detail.id.slice(0, 12)}</code>
-            </span>
-            <ChevronRight />
-          </button>
-        ))}
-        {!runs.length && <p>Finish a mission to collect its signed receipt.</p>}
-        <h4>Local benchmark</h4>
-        <small>
-          Intel Core i5-10300H · Windows x64
-          <br />
-          Rust 1.101.0 · release · 500 samples per operation after 30 warmups
-        </small>
-        <table>
-          <thead>
-            <tr>
-              <th>Recorded µs</th>
-              <th>Median</th>
-              <th>p95</th>
-            </tr>
-          </thead>
-          <tbody>
-            {[
-              ["Key pair", "124.90", "199.00"],
-              ["Sign", "269.10", "649.30"],
-              ["Authenticate", "281.60", "323.90"],
-            ].map((row) => (
-              <tr key={row[0]}>
-                {row.map((x) => (
-                  <td key={x}>{x}</td>
-                ))}
+      <div className="receiptPage">
+        <aside className="glass panel">
+          <h3>
+            <ScrollText />
+            Mission archive
+          </h3>
+          <p>Signed receipts from this sandbox</p>
+          {runs.map((e) => (
+            <button
+              key={e.hash}
+              className="record"
+              aria-pressed={run === e.detail.id}
+              disabled={!!l.busy}
+              onClick={() => select(e.detail.id)}
+            >
+              <span>
+                {e.detail.workflow.domain} ·{" "}
+                {e.detail.probe ||
+                  e.detail.workflow.case ||
+                  e.detail.workflow.prompt}
+                <code>{e.detail.id.slice(0, 12)}</code>
+              </span>
+              <ChevronRight />
+            </button>
+          ))}
+          {!runs.length && (
+            <p>Finish a mission to collect its signed receipt.</p>
+          )}
+          <h4>Local benchmark</h4>
+          <small>{__PASSPORT_BENCH__.context}</small>
+          <table>
+            <thead>
+              <tr>
+                <th>Recorded operation</th>
+                <th>Median</th>
+                <th>p95</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-        <small>Saved measurements from PASSPORT.md</small>
-      </aside>
-      <section className="glass panel document">
-        {view?.error ? (
-          <p role="alert">
-            Could not load the receipt. Reopen Trust Receipts to retry.
-          </p>
-        ) : view ? (
-          <>
-            <h3>
-              <ShieldCheck />
-              Signed Trust Receipt
-            </h3>
-            <code>{view.summary.id}</code>
-            <Result current={view.summary} />
-            <p>Algorithm policy · {view.signature.policy}</p>
-            <div className="tools">
-              <button
-                className="primary"
-                disabled={!!l.busy}
-                onClick={() => verify(false)}
-              >
-                Verify original
-              </button>
-              <button disabled={!!l.busy} onClick={() => verify(true)}>
-                <Copy />
-                Tamper with copy
-              </button>
-              <button onClick={() => l.download(run + ".json", view.raw)}>
-                <Download />
-                Download JSON
-              </button>
-              <button onClick={() => l.download(run + ".pub", l.authority)}>
-                Public pin
-              </button>
-              <button
-                onClick={() =>
-                  setReplayPair({ raw: view.raw, pin: l.authority })
-                }
-              >
-                <Play />
-                Trust Replay
-              </button>
-            </div>
-            <p role="status">
-              {validation && validation.run === run
-                ? (validation.tampered ? "Modified copy" : "Original") +
-                  " · " +
-                  (validation.verified ? "Verified" : "Rejected")
-                : "Awaiting verification"}
-            </p>
-            <details>
-              <summary>Source evidence hashes</summary>
-              <pre>{JSON.stringify(view.summary.sources, null, 2)}</pre>
-            </details>
-            <details>
-              <summary>Hash chain · {view.events.length} events</summary>
-              {view.events.map((e: EventRow) => (
-                <p key={e.hash}>
-                  {describe(e)}
-                  <code>
-                    {e.previous} → {e.hash}
-                  </code>
-                </p>
+            </thead>
+            <tbody>
+              {__PASSPORT_BENCH__.records.map((row) => (
+                <tr key={row[0]}>
+                  {row.map((x) => (
+                    <td key={x}>{x}</td>
+                  ))}
+                </tr>
               ))}
-            </details>
-            <details>
-              <summary>Signature evidence</summary>
-              <pre>{JSON.stringify(view.signature, null, 2)}</pre>
-            </details>
-            <details>
-              <summary>Offline CLI verification</summary>
-              <p>
-                Place the separately trusted pin and the unchanged JSON in the
-                same folder.
-              </p>
-              <code>
-                enishi verify {run}.json --key (Get-Content -Raw .\\{run}.pub)
-              </code>
-            </details>
-          </>
-        ) : (
-          <div className="blank">
-            <Knot />
-            <h2>{run ? "Reading receipt…" : "No receipt selected"}</h2>
-            <p>
-              Terminal missions include the evidence, decisions and a signed
-              event chain.
+            </tbody>
+          </table>
+          <small>Saved measurements from PASSPORT.md</small>
+        </aside>
+        <section className="glass panel document">
+          {view?.error ? (
+            <p role="alert">
+              Could not load the receipt. Reopen Trust Receipts to retry.
             </p>
-          </div>
-        )}
-      </section>
-    </div>
-    <TrustReplay
-      initialRaw={replayPair?.raw}
-      initialPin={replayPair?.pin}
-    />
+          ) : view ? (
+            <>
+              <h3>
+                <ShieldCheck />
+                Signed Trust Receipt
+              </h3>
+              <code>{view.summary.id}</code>
+              <Result current={view.summary} />
+              <p>Algorithm policy · {view.signature.policy}</p>
+              <div className="tools">
+                <button
+                  className="primary"
+                  disabled={!!l.busy}
+                  onClick={() => verify(false)}
+                >
+                  Verify original
+                </button>
+                <button disabled={!!l.busy} onClick={() => verify(true)}>
+                  <Copy />
+                  Tamper with copy
+                </button>
+                <button onClick={() => l.download(run + ".json", view.raw)}>
+                  <Download />
+                  Download JSON
+                </button>
+                <button onClick={() => l.download(run + ".pub", l.authority)}>
+                  Public pin
+                </button>
+                <button
+                  onClick={() =>
+                    setReplayPair({ raw: view.raw, pin: l.authority })
+                  }
+                >
+                  <Play />
+                  Trust Replay
+                </button>
+              </div>
+              <p role="status">
+                {validation && validation.run === run
+                  ? (validation.tampered ? "Modified copy" : "Original") +
+                    " · " +
+                    (validation.verified ? "Verified" : "Rejected")
+                  : "Awaiting verification"}
+              </p>
+              <details>
+                <summary>Source evidence hashes</summary>
+                <pre>{JSON.stringify(view.summary.sources, null, 2)}</pre>
+              </details>
+              <details>
+                <summary>Hash chain · {view.events.length} events</summary>
+                {view.events.map((e: EventRow) => (
+                  <p key={e.hash}>
+                    {describe(e)}
+                    <code>
+                      {e.previous} → {e.hash}
+                    </code>
+                  </p>
+                ))}
+              </details>
+              <details>
+                <summary>Signature evidence</summary>
+                <pre>{JSON.stringify(view.signature, null, 2)}</pre>
+              </details>
+              <details>
+                <summary>Offline CLI verification</summary>
+                <p>
+                  Place the separately trusted pin and the unchanged JSON in the
+                  same folder.
+                </p>
+                <code>
+                  enishi verify {run}.json --key (Get-Content -Raw .\\{run}.pub)
+                </code>
+              </details>
+            </>
+          ) : (
+            <div className="blank">
+              <Knot />
+              <h2>{run ? "Reading receipt…" : "No receipt selected"}</h2>
+              <p>
+                Terminal missions include the evidence, decisions and a signed
+                event chain.
+              </p>
+            </div>
+          )}
+        </section>
+      </div>
+      <TrustReplay initialRaw={replayPair?.raw} initialPin={replayPair?.pin} />
     </div>
   );
 }
 
 function VacancyBanner({ l }: { l: Live }) {
   const cur = l.status!.current;
-  const cap = cur.waiting_for || cur.vacancy?.missing_capability || "capability";
+  const cap =
+    cur.waiting_for || cur.vacancy?.missing_capability || "capability";
   const [invite, setInvite] = useState<Data | null>(null);
   const [copied, setCopied] = useState(false);
   const issue = () =>
@@ -1190,7 +1376,23 @@ function App() {
     waitSecs = 0,
   ) {
     void l.act("start", async () => {
-      const roles = domain === "finance" ? [...fin] : [...edu];
+      const data =
+        domain === "observations"
+          ? l.events.findLast(
+              (e) =>
+                e.kind === "started" &&
+                e.detail.workflow?.domain === "observations" &&
+                e.detail.workflow.steps?.length,
+            )?.detail.workflow
+          : null;
+      const group = domain === "finance" ? "Finance" : "Education";
+      const roles = data
+        ? []
+        : Object.keys(l.catalog!.roles).filter(
+            (r) =>
+              l.catalog!.roles[r].group === group &&
+              (!probe || l.status!.workers[r].state !== "OFFLINE"),
+          );
       if (probe === "impersonation") roles.push("rogue");
       if (probe === "fake-reviews") roles.push("fan1", "fan2");
       if (probe === "bad-work") {
@@ -1200,12 +1402,31 @@ function App() {
           );
         roles.push("abacus");
         if (!recover) {
-          roles.splice(roles.indexOf("analyst"), 1);
-          if (l.status!.agents.analyst)
-            await l.cmd({ op: "switch", role: "analyst", on: false });
+          const slot =
+            data?.steps[0].capability ??
+            (domain === "finance" ? "po" : "assessment");
+          for (const [role, agent] of Object.entries<Data>(l.status!.agents)) {
+            if (
+              role !== "abacus" &&
+              agent.profile.verified_capabilities.includes(slot) &&
+              agent.profile.available
+            ) {
+              if (roles.includes(role)) roles.splice(roles.indexOf(role), 1);
+              await l.cmd({ op: "switch", role, on: false });
+            }
+          }
         }
       }
       await l.enable(roles);
+      if (data) {
+        await l.cmd({
+          op: "mission",
+          prompt: data.prompt,
+          evidence: data.evidence,
+          probe,
+        });
+        return;
+      }
       await l.cmd({
         op: "start",
         workflow: { domain, case: fixture },
@@ -1241,9 +1462,7 @@ function App() {
     : 0;
   const runsCount = l.events.filter((e) => e.kind === "terminal").length;
   const blockedCount = l.events.filter(
-    (e) =>
-      (e.kind === "network" && e.detail.response !== "accepted") ||
-      (e.kind === "verification" && !e.detail.accepted),
+    (e) => e.kind === "network" && e.detail.response !== "accepted",
   ).length;
   const aiStatus = l.status?.reasoning_status;
   return (
@@ -1359,13 +1578,15 @@ function App() {
         {ready && tab === 0 && (
           <CommandComposer l={l} useAi={false} demoToken="" />
         )}
-        {waiting && <VacancyBanner l={l} />}
+        {waiting && <VacancyBanner key={l.status!.current.waiting_for} l={l} />}
         {running && (
           <div className="stopbar" role="status">
             <span>
               Mission active ·{" "}
               {l
-                .status!.current.awaiting.map((r: string) => names[r] || r)
+                .status!.current.awaiting.map((r: string) =>
+                  displayName(r, l.status!.agents),
+                )
                 .join(", ")}
             </span>
             <button onClick={() => l.stop(l.status!.current.id)}>

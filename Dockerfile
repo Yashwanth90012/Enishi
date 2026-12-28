@@ -2,6 +2,7 @@ FROM node:24-bookworm-slim AS ui
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
+COPY docs/PASSPORT.md /app/docs/PASSPORT.md
 COPY web/ ./
 RUN npm run typecheck && npm run build
 

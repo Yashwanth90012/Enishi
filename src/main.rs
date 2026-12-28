@@ -49,6 +49,15 @@ enum Command {
         owner: String,
         #[arg(long, value_delimiter = ',')]
         capabilities: Vec<String>,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long, value_delimiter = ',')]
+        tools: Vec<String>,
+        #[arg(long, value_delimiter = ',')]
+        permissions: Option<Vec<String>>,
+        /// Optional JSON array of {name,description} records
+        #[arg(long)]
+        manifests: Option<String>,
         #[arg(long, default_value = "honest")]
         behavior: String,
         #[arg(long, default_value = "coach")]
@@ -162,6 +171,10 @@ async fn main() -> Result<()> {
             name,
             owner,
             capabilities,
+            description,
+            tools,
+            permissions,
+            manifests,
             behavior,
             target,
             delay_ms,
@@ -173,6 +186,15 @@ async fn main() -> Result<()> {
                 name,
                 owner,
                 capabilities,
+                claims: enishi::claims::Claims {
+                    description,
+                    tools,
+                    requested_permissions: permissions,
+                    manifests: manifests
+                        .map(|m| serde_json::from_str(&m))
+                        .transpose()?
+                        .unwrap_or_default(),
+                },
                 behavior,
                 target,
                 delay_ms,

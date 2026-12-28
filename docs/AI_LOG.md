@@ -1,5 +1,15 @@
 # AI assistance log
 
+## Open claims and evidence-based planning
+
+Codex compared the frozen implementation with the requested registration, planning and attack behavior. The portal and server enforced the same five choices. The natural-language classifier only selected examples and the arena always ran Education. A failed submission could count twice. Codex added signed bounded metadata, separated claims from trusted verification rules, and connected the observation planner, team selection, signed evidence, receipts and attack trials. The [audit and protocol](OBSERVATIONS.md) describe the supported subset.
+
+The first implementation only accepted the same dependency chain from both planners. Codex added a registry-dependent single-step distinct count alternative and a loopback test that rejects the shortcut without an eligible declared specialist or when the task asks for a sum. The new model contract was tested with a mock provider. The hosted server advertised Groq with demo authorization required. This check did not perform inference.
+
+The first full browser run passed six of seven tests. Displaying the full evidence hash caused a 514-pixel layout on a 390-pixel viewport. Codex wrapped proof fields, constrained the grid, and reran all seven tests successfully. The Rust suite passed 47 tests. Formatting, Clippy with warnings denied, TypeScript and production builds passed.
+
+Playwright launched a separate Tidal Census process during recruitment. The generated claim tides.0b1ad236 remained unverified and the only granted permission was read:numbers.count. Distinct counts were 3 and 1 on different inputs. A forecast halted with unchanged trust. All three attack trials also ran on the observation task. A separate local check stopped a waiting task, enrolled an external numbers.distinct-count worker, observed the original task still cancelled and obtained a verified single-step result of 2 on [3,7,3] in a fresh mission.
+
 ## Final Phase — Mission Intelligence & Code Freeze Candidate
 
 Preserved checkpoint `b1e3e46` and implemented only the three requested Mission Intelligence features, then froze scope.
@@ -100,6 +110,8 @@ Antigravity took over the working tree without resetting or discarding uncommitt
 - Ran the full Playwright browser suite (`npx playwright test --reporter=list`) — **4 passed, 0 failed** (`inspect.spec.ts` + 3 tests in `judge.spec.ts`), covering worker process spawn/cleanup on Windows, Education and Finance missions, abstentions, STOP cancellation, all three attacks with TrustGuard exclusion and safe halt, Quantum Passport classical-only rejection, Trust Receipts verify/tamper/download with offline CLI verification, session isolation, mobile 390px layout, and refreshed screenshots in `docs/screens/`.
 - Rebuilt the Linux Docker image (`enishi-observatory:phase3`, `135MB`, image `ff06dd57348d`) so it includes the updated UI, and executed a real container smoke test against `127.0.0.1:18400:8000`: verified non-root uid `65534`, `/health` 200 (`offline`), same-origin `/` HTML + JS/CSS assets with `nosniff` and CSP headers, hosted mode returning `404` on `/runs`, 3 real Linux worker processes spawned (`enishi` process count `1 → 4`), Education `standard` completing with `learning-plan` (`1/3`), receipt verification (`original=True`, `tampered=False`), Quantum classical-only demo (`ed25519=True`, `ml_dsa_65=False`, `accepted=False`), and clean session-close worker reaping (`4 → 1`). The smoke-test container was stopped and removed.
 - No remote push, public deployment, or paid model call was performed.
+
+The Linux Docker build completed. A read-only local container served the production frontend and returned a distinct count of 3 from [9,9,3,8]. Impersonation and both reviews preserved the target's immediate score. The signed bad submission changed abacus from 50 to 33.33 and recovery ran supply and dock. Four original receipts passed and all four altered copies failed. The first Docker process check omitted the PID column and could not report cleanup. Repeating it with PID and command confirmed only docker-init and the server remained.
 
 ## Quantum Trust Passport
 

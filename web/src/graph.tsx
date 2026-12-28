@@ -12,7 +12,7 @@ import {
   RotateCcw,
   Trophy,
 } from "lucide-react";
-import { Avatar, base, names, Instrument, Knot } from "./art";
+import { Avatar, Instrument, Knot } from "./art";
 import { Live, EventRow, Data } from "./runtime";
 
 export const score = (n: number) => Number(n.toFixed(2));
@@ -21,7 +21,7 @@ export function displayName(
   role: string,
   agents?: Record<string, Data>,
 ): string {
-  return agents?.[role]?.profile?.name || names[role] || role;
+  return agents?.[role]?.profile?.name || role;
 }
 
 // Compute balanced orbital geometry purely from the live list of enrolled IDs — zero fixed role-to-ID map.
@@ -50,13 +50,7 @@ export function computeLayout(ids: string[]): Record<string, [number, number]> {
 }
 
 export function describe({ kind, detail: d }: EventRow) {
-  const who =
-    d.profile?.name ||
-    names[d.role || d.actor || d.agent || d.profile?.id] ||
-    d.role ||
-    d.actor ||
-    d.agent ||
-    "Worker";
+  const who = d.profile?.name || d.role || d.actor || d.agent || "Worker";
   switch (kind) {
     case "started":
       return d.workflow.domain + " mission started";
@@ -84,7 +78,8 @@ export function describe({ kind, detail: d }: EventRow) {
     case "team_composed":
       return (
         "Team composed · " +
-        (d.report?.selected?.team_key || "incomplete (" + d.report?.missing_capability + ")")
+        (d.report?.selected?.team_key ||
+          "incomplete (" + d.report?.missing_capability + ")")
       );
     case "team_recomposed":
       return (
@@ -96,12 +91,7 @@ export function describe({ kind, detail: d }: EventRow) {
     case "waiting_for_capability":
       return "Waiting for capability · " + d.missing_capability;
     case "vacancy_resolved":
-      return (
-        "Vacancy resolved · " +
-        d.capability +
-        " → " +
-        (names[d.recruited] || d.recruited)
-      );
+      return "Vacancy resolved · " + d.capability + " → " + d.recruited;
     case "network":
       return (
         who +
@@ -109,9 +99,11 @@ export function describe({ kind, detail: d }: EventRow) {
         d.message.header.action +
         " · " +
         d.response +
-        (d.response !== "accepted" && d.before?.score != null && d.after?.score != null
+        (d.response !== "accepted" &&
+        d.before?.score != null &&
+        d.after?.score != null
           ? " · " +
-            (names[d.target] || d.target) +
+            d.target +
             " " +
             score(d.before.score) +
             " → " +
@@ -129,9 +121,9 @@ export function describe({ kind, detail: d }: EventRow) {
         score(d.after.score)
       );
     case "recovery":
-      return "TrustGuard excluded " + (names[d.excluded] || d.excluded);
+      return "TrustGuard excluded " + d.excluded;
     case "discovery":
-      return "Discovery · " + (names[d.selected] || d.selected || "No eligible worker");
+      return "Discovery · " + (d.selected || "No eligible worker");
     case "terminal":
       return (
         "Mission " + d.state + " · " + (d.result.decision || d.result.reason)
@@ -244,7 +236,7 @@ export function AiTrace({ events }: { events: EventRow[] }) {
             >
               <div>
                 <b>
-                  {names[d.actor] || d.actor} · {d.stage}
+                  {d.actor} · {d.stage}
                 </b>
                 <small>
                   {d.provider} · {d.model}
@@ -284,7 +276,10 @@ export function AiTrace({ events }: { events: EventRow[] }) {
 }
 
 export function DiscoveryFeed({ events }: { events: EventRow[] }) {
-  const rows = events.filter((e) => e.kind === "discovery").slice(-3).reverse();
+  const rows = events
+    .filter((e) => e.kind === "discovery")
+    .slice(-3)
+    .reverse();
   if (!rows.length) return null;
   return (
     <section className="glass discovery">
@@ -305,9 +300,7 @@ export function DiscoveryFeed({ events }: { events: EventRow[] }) {
               <b>
                 Task: <code>{d.task}</code> →{" "}
                 <span className={d.selected ? "jade" : "alert"}>
-                  {d.selected
-                    ? names[d.selected] || d.selected
-                    : "No eligible partner"}
+                  {d.selected ? d.selected : "No eligible partner"}
                 </span>
               </b>
               <small>{d.rule}</small>
@@ -321,7 +314,7 @@ export function DiscoveryFeed({ events }: { events: EventRow[] }) {
                     className={"discRow " + (chosen ? "chosen" : "rejected")}
                   >
                     <div>
-                      <b>{c.name || names[c.id] || c.id}</b>
+                      <b>{c.name || c.id}</b>
                       <small>
                         {c.attested ? "Attested" : "Unverified"} ·{" "}
                         {c.available ? "Online" : "Offline"} ·{" "}
@@ -395,7 +388,9 @@ export function Leaderboard({
                 </button>
               </td>
               <td>
-                <span className={"pill " + (r.state === "ONLINE" ? "ok" : "muted")}>
+                <span
+                  className={"pill " + (r.state === "ONLINE" ? "ok" : "muted")}
+                >
                   {r.state.toLowerCase()}
                 </span>
               </td>
@@ -424,10 +419,17 @@ export function Plot({
   inspect: (r: string) => void;
 }) {
   const [wide, expand] = useState(false);
-  const [filter, setFilter] = useState<"all" | "online" | "attested" | "threats" | "mission">("all");
+  const [filter, setFilter] = useState<
+    "all" | "online" | "attested" | "threats" | "mission"
+  >("all");
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState<[number, number]>([0, 0]);
-  const dragging = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const dragging = useRef<{
+    x: number;
+    y: number;
+    px: number;
+    py: number;
+  } | null>(null);
 
   const { events, status } = live;
   const workers = status!.workers;
@@ -438,13 +440,14 @@ export function Plot({
   const lastStart = events.findLastIndex((e) => e.kind === "started");
   const recent = lastStart >= 0 ? events.slice(lastStart) : [];
   const traffic = recent.filter((e) => e.kind === "network");
-  const latestDisc = recent.findLast((e) => e.kind === "discovery");
+
   const attackers = events
     .filter((e) => e.kind === "network" && isThreat(e))
     .map((e) => e.detail.actor);
   const missionParticipants = new Set<string>();
   recent.forEach((e) => {
-    if (e.kind === "assignment" && e.detail.actor) missionParticipants.add(e.detail.actor);
+    if (e.kind === "assignment" && e.detail.actor)
+      missionParticipants.add(e.detail.actor);
     if (e.kind === "network") {
       if (e.detail.actor) missionParticipants.add(e.detail.actor);
       if (e.detail.message?.header?.recipient)
@@ -456,7 +459,8 @@ export function Plot({
   const roleSet = new Set<string>();
   Object.keys(agents).forEach((id) => roleSet.add(id));
   Object.entries<Data>(workers).forEach(([id, w]) => {
-    if (w.state === "ONLINE" || w.state === "ENROLLING" || w.open) roleSet.add(id);
+    if (w.state === "ONLINE" || w.state === "ENROLLING" || w.open)
+      roleSet.add(id);
   });
   attackers.forEach((id) => {
     if (workers[id]) roleSet.add(id);
@@ -486,7 +490,11 @@ export function Plot({
   }, []);
 
   return (
-    <section className={"plot glass " + (wide ? "wide " : "") + (crowded ? "crowded" : "")}>
+    <section
+      className={
+        "plot glass " + (wide ? "wide " : "") + (crowded ? "crowded" : "")
+      }
+    >
       <div className="row plotTitle">
         <h3>
           <ScanLine />
@@ -502,25 +510,33 @@ export function Plot({
         </button>
       </div>
       <div className="graphControls" aria-label="Graph filters and zoom">
-        {(["all", "online", "attested", "threats", "mission"] as const).map((f) => (
-          <button
-            key={f}
-            aria-pressed={filter === f}
-            onClick={() => setFilter(f)}
-          >
-            {f === "mission" ? "Focus mission" : f[0].toUpperCase() + f.slice(1)}
-          </button>
-        ))}
+        {(["all", "online", "attested", "threats", "mission"] as const).map(
+          (f) => (
+            <button
+              key={f}
+              aria-pressed={filter === f}
+              onClick={() => setFilter(f)}
+            >
+              {f === "mission"
+                ? "Focus mission"
+                : f[0].toUpperCase() + f.slice(1)}
+            </button>
+          ),
+        )}
         <span className="zoomTools">
           <button
             aria-label="Zoom out"
-            onClick={() => setZoom((z) => Math.max(0.7, Number((z - 0.15).toFixed(2))))}
+            onClick={() =>
+              setZoom((z) => Math.max(0.7, Number((z - 0.15).toFixed(2))))
+            }
           >
             <ZoomOut />
           </button>
           <button
             aria-label="Zoom in"
-            onClick={() => setZoom((z) => Math.min(1.6, Number((z + 0.15).toFixed(2))))}
+            onClick={() =>
+              setZoom((z) => Math.min(1.6, Number((z + 0.15).toFixed(2))))
+            }
           >
             <ZoomIn />
           </button>
@@ -541,12 +557,23 @@ export function Plot({
           if (!e.ctrlKey) return;
           e.preventDefault();
           setZoom((z) =>
-            Math.max(0.7, Math.min(1.6, Number((z + (e.deltaY < 0 ? 0.1 : -0.1)).toFixed(2)))),
+            Math.max(
+              0.7,
+              Math.min(
+                1.6,
+                Number((z + (e.deltaY < 0 ? 0.1 : -0.1)).toFixed(2)),
+              ),
+            ),
           );
         }}
         onPointerDown={(e) => {
           if ((e.target as HTMLElement).closest("button")) return;
-          dragging.current = { x: e.clientX, y: e.clientY, px: pan[0], py: pan[1] };
+          dragging.current = {
+            x: e.clientX,
+            y: e.clientY,
+            px: pan[0],
+            py: pan[1],
+          };
         }}
         onPointerMove={(e) => {
           if (!dragging.current) return;
@@ -564,7 +591,9 @@ export function Plot({
       >
         <div
           className="canvasTransform"
-          style={{ transform: `translate(${pan[0]}px, ${pan[1]}px) scale(${zoom})` }}
+          style={{
+            transform: `translate(${pan[0]}px, ${pan[1]}px) scale(${zoom})`,
+          }}
         >
           <Instrument />
           <div className="hub" title="ENISHI coordinator hub">
@@ -576,24 +605,6 @@ export function Plot({
             preserveAspectRatio="none"
             aria-hidden
           >
-            {latestDisc &&
-              (latestDisc.detail.candidates || [])
-                .filter((c: Data) => pos[c.id])
-                .map((c: Data) => {
-                  const pt = pos[c.id];
-                  return (
-                    <line
-                      key={"cand-" + c.id}
-                      className="candRay"
-                      x1="50"
-                      y1="50"
-                      x2={pt[0]}
-                      y2={pt[1]}
-                      vectorEffect="non-scaling-stroke"
-                      strokeWidth="1.2"
-                    />
-                  );
-                })}
             {traffic.map((e) => {
               const a = pos[e.detail.actor];
               const b = pos[e.detail.message.header.recipient];
@@ -648,7 +659,7 @@ export function Plot({
                   "node " +
                   state +
                   (danger ? " threat" : "") +
-                  (!base.includes(role) && !workers[role]?.open ? " enemy" : "") +
+                  (danger ? " enemy" : "") +
                   (workers[role]?.open ? " openAgent" : "") +
                   (dim ? " dimmed" : "")
                 }
@@ -681,10 +692,6 @@ export function Plot({
           <i className="wire" />
           Signed message
         </span>
-        <span>
-          <i className="ray" />
-          Discovery candidate
-        </span>
       </div>
     </section>
   );
@@ -713,11 +720,9 @@ export function Passport({
     (e) => e.kind === "verification" && e.detail.agent === role,
   );
   const verifiedCaps: string[] = p?.verified_capabilities || [];
-  const danger =
-    (!base.includes(role) && !w?.open) ||
-    live.events.some(
-      (e) => e.kind === "network" && isThreat(e) && e.detail.actor === role,
-    );
+  const danger = live.events.some(
+    (e) => e.kind === "network" && isThreat(e) && e.detail.actor === role,
+  );
   return (
     <dialog
       className="passport glass"
@@ -754,7 +759,7 @@ export function Passport({
             <div className="pairs">
               {[
                 ["Key-bound ID", p.id],
-                ["Owner", p.owner],
+                [m.claims ? "Declared test owner" : "Owner", p.owner],
                 ["Trust score", score(m.reputation.score)],
                 ["Permissions", p.permissions.join(", ") || "None"],
                 [
@@ -778,6 +783,37 @@ export function Passport({
                 </div>
               ))}
             </div>
+            {m.claims && (
+              <div>
+                <p>{m.claims.description}</p>
+                <p>Declared tools · {m.claims.tools.join(", ") || "None"}</p>
+                <p>
+                  Requested permissions ·{" "}
+                  {m.claims.requested_permissions?.join(", ") ??
+                    "Server defaults"}
+                </p>
+                {m.claims.manifests.map((c: Data) => (
+                  <p key={c.name}>
+                    {c.name} · {c.description}
+                  </p>
+                ))}
+              </div>
+            )}
+            <button
+              className="secondaryBtn"
+              disabled={
+                !!live.busy ||
+                live.disconnected ||
+                live.status!.current?.state === "running"
+              }
+              onClick={() =>
+                live.act("switch", () =>
+                  live.cmd({ op: "switch", role, on: !m.enabled }),
+                )
+              }
+            >
+              {m.enabled ? "Pause participation" : "Resume participation"}
+            </button>
             <h3>Capabilities</h3>
             <div className="capList">
               {(p.capabilities || []).length === 0 ? (

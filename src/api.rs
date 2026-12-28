@@ -154,7 +154,9 @@ async fn agent_manifest() -> impl axum::response::IntoResponse {
             "control": "/live/{session}/control",
             "verify_receipt": "/receipt/verify"
         },
-        "allowed_open_capabilities": crate::live::OPEN_CAPS,
+        "capability_names":"1-8 scoped identifiers matching [a-z][a-z0-9._-]{1,47}; unknown claims are unverified",
+        "trusted_verifiers":crate::claims::VERIFIABLE,
+        "claims":{"description":"280 bytes","manifests":[{"name":"identifier","description":"160 bytes"}],"tools":"up to eight identifiers, informational only","requested_permissions":"read:<capability> or review, subject to server grants"},
         "waiting_for_capability": true,
         "identity_binding": "key-derived (ext-<sha256-prefix-10>); display name is non-authoritative",
         "attestation_required": true,

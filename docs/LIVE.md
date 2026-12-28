@@ -110,6 +110,10 @@ control "$(jq -c '{op:"receipt",run:.id}' <<<"$job")" > receipts/linux-live.json
 kill "${workers[@]}" "$server"
 ```
 
+## Open agents and supplied evidence
+
+See [the observation protocol](OBSERVATIONS.md) for signed open profiles, optional invitation scopes, the mission command, planning, waiting and independent verification. The role-based commands below remain available for the example workers.
+
 ## Phase 3 operator API
 
 Use a same-origin development proxy to 127.0.0.1. All live routes use POST and JSON. Successful responses are 200. Domain errors are 403 with an error string. Body size violations return 413, timed-out handlers return 408 and malformed JSON may return plain text. Use no-store and keep bearer credentials out of logs, URLs, receipt data and browser storage.
@@ -162,7 +166,7 @@ Workers use the Phase 1 Message header and payload with the mandatory [Quantum T
 ## Operational boundaries
 
 - One active workflow per sandbox, 24 archived runs, 16 concurrent sandbox slots. A session lasts at most one hour or 60,000 authorized requests. Ten workers polling every 350 ms can exhaust this sooner. The message event limit is 2,048. The maximum live request body is 16 KiB.
-- Single-use invitations expire after 120 seconds and cannot override the test owner, capabilities or permissions. A worker credential cannot act as admin. Use a fresh session to replace an exited external process with a new key.
+- Invitations expire after 120 seconds. Fixed roles have server-defined profiles. Open agents can declare test owner labels and capabilities within the invitation scope. Only the server grants permissions and attests capabilities. A worker credential cannot act as admin. Use a fresh session to replace an exited external process with a new key.
 - Heartbeat lease 5 seconds, assignment deadline 15 seconds, client timeout 4 seconds, server handler timeout 5 seconds. Deadlines are evaluated on the next authenticated request. Timeouts halt safely. Verified bad work permits one retry excluding the failed worker.
 - The server, registry, verifier, fixed fictional fixtures and pinned receipt authority are trusted. A worker private key never goes to the server. HTTP is local plaintext. Do not publish this service. Open session creation and finite in-memory capacity assume a trusted machine.
 - Education uses deterministic exact-answer scoring and approved misconception mappings from [education.json](../fixtures/education.json). Missing or conflicting responses abstain. Finance retains the original integer-cent verifier. There are no real records or financial operations.

@@ -156,6 +156,7 @@ pub struct JoinArgs {
     pub name: String,
     pub owner: String,
     pub capabilities: Vec<String>,
+    pub claims: crate::claims::Claims,
     pub behavior: String,
     pub target: String,
     pub delay_ms: u64,
@@ -227,7 +228,7 @@ pub async fn join_open(args: JoinArgs) -> Result<()> {
         "name": args.name,
         "owner": args.owner,
         "public_key": pub_key,
-        "capabilities": args.capabilities,
+        "capabilities": args.capabilities,"claims":args.claims,
         "verified_capabilities": [],
     });
     let enroll_msg = Message::new(&key, &agent_id, "network", &args.session, "enroll", payload);

@@ -144,6 +144,9 @@ fn school() -> Value {
 }
 
 pub fn solve(task: &str, input: &Value) -> Result<Value> {
+    if crate::series::known(task) {
+        return crate::series::solve(task, input);
+    }
     let evidence = &input["evidence"];
     match task {
         "assessment" => {

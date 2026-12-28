@@ -30,7 +30,7 @@ use std::{
 };
 use tokio::sync::Semaphore;
 
-pub const OPEN_CAPS: [&str; 5] = ["assessment", "curriculum", "po", "receipt", "review"];
+use crate::claims::{self, VERIFIABLE};
 
 pub fn open_agent_id(public_key: &str) -> String {
     format!("ext-{}", &hash(&public_key)[..10])
@@ -57,17 +57,20 @@ pub fn build_open_profile(
 ) -> Result<Profile> {
     let name = clean_label(name, 40)?;
     let owner = clean_label(owner, 40)?;
-    if capabilities.is_empty() || capabilities.len() > 3 {
-        return Err(Invalid("select 1 to 3 capabilities"));
+    if capabilities.is_empty() || capabilities.len() > 8 {
+        return Err(Invalid("select 1 to 8 capabilities"));
     }
     let mut seen = BTreeSet::new();
     let mut permissions = Vec::new();
     for cap in &capabilities {
-        if !OPEN_CAPS.contains(&cap.as_str())
-            || !allowed.iter().any(|a| a == cap)
+        if !claims::identifier(cap)
+            || (!allowed.is_empty() && !allowed.contains(cap))
             || !seen.insert(cap.as_str())
         {
             return Err(Invalid("unauthorized or duplicate capability claim"));
+        }
+        if !VERIFIABLE.contains(&cap.as_str()) {
+            continue;
         }
         if cap == "review" {
             permissions.push("review".into());
@@ -95,9 +98,33 @@ pub fn profile(role: &str, key: String) -> Result<Profile> {
         "analyst" => ("Assessment Analyst", &["assessment"]),
         "specialist" => ("Curriculum Specialist", &["curriculum"]),
         "fin" => ("Finance Agent", &["finance"]),
-        "supply" => ("Procurement Agent", &["po"]),
-        "dock" => ("Receiving Agent", &["receipt"]),
-        "abacus" => ("Trial Analyst", &["assessment", "po"]),
+        "supply" => (
+            "Procurement Agent",
+            &["po", "numbers.unique", "numbers.sort"],
+        ),
+        "dock" => (
+            "Receiving Agent",
+            &[
+                "receipt",
+                "numbers.sum",
+                "numbers.count",
+                "numbers.min",
+                "numbers.max",
+            ],
+        ),
+        "abacus" => (
+            "Trial Analyst",
+            &[
+                "assessment",
+                "po",
+                "numbers.sort",
+                "numbers.unique",
+                "numbers.count",
+                "numbers.sum",
+                "numbers.min",
+                "numbers.max",
+            ],
+        ),
         "rogue" => ("Untrusted visitor", &[]),
         "fan1" | "fan2" => ("Test reviewer", &["review"]),
         _ => return Err(Invalid("unknown role")),
@@ -124,16 +151,27 @@ pub fn profile(role: &str, key: String) -> Result<Profile> {
 pub fn challenge_input(capability: &str, challenge_id: &str) -> Value {
     match capability {
         "assessment" => {
-            json!({"challenge_id": challenge_id, "q": "25% of 80", "answer": "20", "expected": "20"})
+            let n = challenge_id.as_bytes().first().copied().unwrap_or_default() as u32;
+            json!({"challenge_id":challenge_id,"q":format!("{n} + 1"),"answer":(n+1+n%2).to_string(),"expected":(n+1).to_string()})
         }
-        "curriculum" => json!({"challenge_id": challenge_id, "misconception": "adds denominators"}),
-        "po" => json!({"challenge_id": challenge_id, "units": 4, "price_cents": 250}),
-        "receipt" => json!({"challenge_id": challenge_id, "delivered": 7}),
+        "curriculum" => {
+            json!({"challenge_id":challenge_id,"catalog":serde_json::from_str::<Value>(include_str!("../fixtures/education.json")).unwrap()["catalog"],"skill":"distribution"})
+        }
+        "po" => {
+            json!({"challenge_id": challenge_id, "units": challenge_id.bytes().next().unwrap_or(1), "price_cents":250})
+        }
+        "receipt" => {
+            json!({"challenge_id": challenge_id, "delivered": challenge_id.bytes().next().unwrap_or(1)})
+        }
         "education" => {
             json!({"challenge_id": challenge_id, "domain": "education", "min_score": 40})
         }
         "finance" => json!({"challenge_id": challenge_id, "domain": "finance", "min_score": 40}),
         "review" => json!({"challenge_id": challenge_id, "rule": "receipt required"}),
+        c if crate::series::known(c) => {
+            let n = i64::from(challenge_id.bytes().fold(0u8, u8::wrapping_add));
+            json!({"challenge_id":challenge_id,"values":[n,3,-2,n]})
+        }
         _ => json!({"challenge_id": challenge_id}),
     }
 }
@@ -149,7 +187,11 @@ pub fn solve_challenge(capability: &str, input: &Value) -> Result<Value> {
             json!({"challenge_id": cid, "capability": capability, "correct": correct})
         }
         "curriculum" => {
-            json!({"challenge_id": cid, "capability": capability, "resource": "ORBIT-F1"})
+            let item = input["catalog"]
+                .as_array()
+                .and_then(|list| list.iter().find(|r| r["skill"] == input["skill"]))
+                .ok_or(Invalid("no curriculum entry"))?;
+            json!({"challenge_id":cid,"capability":capability,"resource":item["resource"]})
         }
         "po" => {
             let u = input["units"].as_u64().ok_or(Invalid("invalid units"))?;
@@ -173,6 +215,9 @@ pub fn solve_challenge(capability: &str, input: &Value) -> Result<Value> {
         "review" => {
             json!({"challenge_id": cid, "capability": capability, "scoring_authority": false})
         }
+        c if crate::series::known(c) => {
+            json!({"challenge_id":cid,"capability":c,"proof":crate::series::solve(c,&input["values"])?})
+        }
         _ => return Err(Invalid("unsupported capability challenge")),
     };
     Ok(proof)
@@ -180,6 +225,11 @@ pub fn solve_challenge(capability: &str, input: &Value) -> Result<Value> {
 
 /// Server-side independent verifier for capability attestation responses.
 pub fn verify_challenge(capability: &str, input: &Value, response: &Value) -> bool {
+    if crate::series::known(capability) {
+        return response
+            == &json!({"challenge_id":input["challenge_id"],"capability":capability,"proof":response["proof"]})
+            && crate::series::valid(capability, &input["values"], &response["proof"]);
+    }
     match solve_challenge(capability, input) {
         Ok(expected) => response == &expected,
         Err(_) => false,
@@ -205,6 +255,18 @@ enum Control {
         tamper: bool,
     },
     Quantum,
+    Mission {
+        #[serde(default)]
+        probe: Option<String>,
+        prompt: String,
+        evidence: Value,
+        #[serde(default)]
+        use_ai: bool,
+        #[serde(default)]
+        demo_token: Option<String>,
+        #[serde(default)]
+        wait_secs: Option<u64>,
+    },
     Close,
     Catalog,
     Invite {
@@ -212,6 +274,7 @@ enum Control {
     },
     #[serde(rename = "open_invite")]
     OpenInvite {
+        #[serde(default)]
         allowed_capabilities: Vec<String>,
     },
     Switch {
@@ -256,6 +319,7 @@ enum Control {
     },
 }
 struct Member {
+    claims: Option<claims::Claims>,
     p: Profile,
     token: String,
     last: Instant,
@@ -264,9 +328,30 @@ struct Member {
     managed: bool,
     pending_challenges: BTreeMap<String, Value>,
 }
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Mission {
+    Example(Workflow),
+    Observations(crate::series::Series),
+}
+impl Mission {
+    fn example(&self) -> Result<&Workflow> {
+        match self {
+            Self::Example(w) => Ok(w),
+            _ => Err(Invalid("not an example workflow")),
+        }
+    }
+    fn sources(&self) -> Value {
+        match self {
+            Self::Example(w) => w.sources(),
+            Self::Observations(w) => w.sources(),
+        }
+    }
+}
 struct Active {
     id: String,
-    workflow: Workflow,
+    workflow: Mission,
+    chosen: BTreeMap<String, String>,
     start: usize,
     step: usize,
     excluded: BTreeSet<String>,
@@ -276,7 +361,7 @@ struct Active {
     initial: Value,
     trial: bool,
     use_ai: bool,
-    task_order: [&'static str; 2],
+    task_order: Vec<&'static str>,
     ai_pending: bool,
     ai_dispatched: bool,
     ai_plan: Option<Value>,
@@ -329,7 +414,7 @@ impl Session {
         let mut map = json!({});
         for (id, m) in &self.members {
             map[id] = json!({
-                "profile": m.p,
+                "profile": m.p,"claims":m.claims,
                 "enabled": m.enabled,
                 "reputation": self.db.get(id)?,
                 "capability_reputation": self.db.capability_map(id)?,
@@ -423,8 +508,10 @@ impl Session {
                 json!({"id":a.id,"workflow":a.workflow,"state":"running","awaiting":a.jobs.keys().collect::<Vec<_>>()})
             }
         };
-        let active_mode: &'static str = if self.active.as_ref().is_some_and(|a| a.use_ai)
-            || self.last["reasoning"].as_str() == Some("live-ai")
+        let active_mode: &'static str = if self
+            .active
+            .as_ref()
+            .map_or_else(|| self.last["reasoning"] == "live-ai", |a| a.use_ai)
         {
             "live-ai"
         } else {
@@ -498,7 +585,12 @@ impl Session {
                 let mut roles = json!({});
                 for role in ROLES {
                     let p = profile(role, String::new())?;
-                    roles[role] = json!({"name":p.name,"capabilities":p.capabilities});
+                    let group = match role {
+                        "coach" | "analyst" | "specialist" => "Education",
+                        "fin" | "supply" | "dock" => "Finance",
+                        _ => "Arena",
+                    };
+                    roles[role] = json!({"name":p.name,"capabilities":p.capabilities,"group":group,"autostart":group!="Arena"});
                 }
                 Ok(json!({"roles":roles,"policy":crate::passport::POLICY,
                  "reasoning_status": crate::reasoning::ProviderConfig::status_with(
@@ -510,6 +602,21 @@ impl Session {
                  "education":serde_json::from_str::<Value>(include_str!("../fixtures/education.json"))?,
                  "finance":serde_json::from_str::<Value>(include_str!("../fixtures/orders.json"))?}))
             }
+            Control::Mission {
+                probe,
+                prompt,
+                evidence,
+                use_ai,
+                demo_token,
+                wait_secs,
+            } => self.start_observations(
+                probe,
+                prompt,
+                evidence,
+                use_ai,
+                demo_token,
+                wait_secs.unwrap_or(60).min(120),
+            ),
             Control::Quantum => {
                 let test = crate::passport::classical_demo()?;
                 self.event("quantum", test.clone());
@@ -567,8 +674,8 @@ impl Session {
             Control::OpenInvite {
                 allowed_capabilities,
             } => {
-                if allowed_capabilities.is_empty() || allowed_capabilities.len() > 3 {
-                    return Err(Invalid("choose 1 to 3 open capabilities"));
+                if allowed_capabilities.len() > 8 {
+                    return Err(Invalid("choose 1 to 8 open capabilities"));
                 }
                 let open_count = self
                     .members
@@ -580,7 +687,7 @@ impl Session {
                 }
                 let mut seen = BTreeSet::new();
                 for cap in &allowed_capabilities {
-                    if !OPEN_CAPS.contains(&cap.as_str()) || !seen.insert(cap.as_str()) {
+                    if !claims::identifier(cap) || !seen.insert(cap.as_str()) {
                         return Err(Invalid("unsupported or duplicate capability scope"));
                     }
                 }
@@ -772,29 +879,29 @@ impl Session {
             {
                 return Err(Invalid("open invitation expired or run active"));
             }
-            if let Some(vc) = m.payload.get("verified_capabilities")
-                && vc.as_array().is_some_and(|a| !a.is_empty())
+            if self
+                .members
+                .keys()
+                .filter(|k| !ROLES.contains(&k.as_str()))
+                .count()
+                >= 12
             {
+                return Err(Invalid("open agent limit reached"));
+            }
+            let body: claims::Enrollment = serde_json::from_value(m.payload.clone())
+                .map_err(|_| Invalid("invalid signed enrollment"))?;
+            if !body.verified_capabilities.is_empty() {
                 return Err(Invalid("self-attestation rejected"));
             }
-            let key = m.payload["public_key"]
-                .as_str()
-                .ok_or(Invalid("missing key"))?;
-            let name = m.payload["name"]
-                .as_str()
-                .ok_or(Invalid("missing display name"))?;
-            let owner = m.payload["owner"]
-                .as_str()
-                .ok_or(Invalid("missing owner"))?;
-            let caps: Vec<String> = serde_json::from_value(m.payload["capabilities"].clone())
-                .map_err(|_| Invalid("invalid capabilities list"))?;
-            let p = build_open_profile(
-                name,
-                owner,
-                key.into(),
-                caps,
+            let key = &body.public_key;
+            let mut p = build_open_profile(
+                &body.name,
+                &body.owner,
+                key.clone(),
+                body.capabilities,
                 &open_ticket.allowed_capabilities,
             )?;
+            body.claims.validate(&p.capabilities, &mut p.permissions)?;
             if self.members.contains_key(&p.id)
                 || self
                     .members
@@ -816,6 +923,9 @@ impl Session {
             let mut pending_challenges = BTreeMap::new();
             let mut challenges = vec![];
             for cap in &p.capabilities {
+                if !VERIFIABLE.contains(&cap.as_str()) {
+                    continue;
+                }
                 let cid = id();
                 let input = challenge_input(cap, &cid);
                 pending_challenges.insert(cap.clone(), input.clone());
@@ -829,11 +939,12 @@ impl Session {
             }
             self.event(
                 "registration",
-                json!({"profile":p,"message":m,"ed25519":true,"ml_dsa_65":true,"open":true,"challenges_issued":challenges.len()}),
+                json!({"profile":p,"message":m,"ed25519":true,"ml_dsa_65":true,"open":true,"reputation":self.db.get(&p.id)?,"challenges_issued":challenges.len()}),
             );
             self.members.insert(
                 agent_id.clone(),
                 Member {
+                    claims: Some(body.claims),
                     p,
                     token: member_token.clone(),
                     enabled: true,
@@ -891,12 +1002,13 @@ impl Session {
         }
         self.event(
             "registration",
-            json!({"profile":p,"message":m,"ed25519":true,"ml_dsa_65":true,"challenges_issued":challenges.len()}),
+            json!({"profile":p,"message":m,"ed25519":true,"ml_dsa_65":true,"reputation":self.db.get(&p.id)?,"challenges_issued":challenges.len()}),
         );
         let managed = self.children.contains_key(&role);
         self.members.insert(
             role,
             Member {
+                claims: None,
                 p,
                 token: token.clone(),
                 enabled: true,
@@ -907,6 +1019,226 @@ impl Session {
             },
         );
         Ok(json!({"token":token,"challenges":challenges}))
+    }
+    fn start_observations(
+        &mut self,
+        probe: Option<String>,
+        prompt: String,
+        evidence: Value,
+        use_ai: bool,
+        token: Option<String>,
+        wait_secs: u64,
+    ) -> Result<Value> {
+        if self.active.is_some() || self.archive.len() >= 24 {
+            return Err(Invalid("busy or run limit reached"));
+        }
+        let mut spec = crate::series::Series::new(prompt, evidence)?;
+        if !use_ai
+            && probe.is_none()
+            && let Some(fused) = spec.fused()
+            && self.probe_target(&fused[0].capability, false).is_ok()
+        {
+            spec.steps = fused
+        }
+        if use_ai {
+            let c = self
+                .ai_cfg
+                .as_ref()
+                .ok_or(Invalid("AI provider not configured"))?;
+            if !c.hosted_enabled || !c.verify_demo_token(token.as_deref()) {
+                return Err(Invalid("AI planning not authorized"));
+            }
+            if self.ai_calls_used >= c.budget_per_session
+                || self.ai_global_used.load(Ordering::Relaxed) >= c.global_budget
+            {
+                return Err(Invalid("AI budget exhausted"));
+            }
+        }
+        let run = id();
+        let start = self.log.len();
+        let initial = self.snapshot()?;
+        let unsupported = spec.steps.is_empty();
+        let trial = probe.as_deref() == Some("bad-work");
+        let mut jobs = BTreeMap::new();
+        if let Some(which) = probe.as_deref() {
+            if use_ai || unsupported {
+                return Err(Invalid(
+                    "probe requires an independently supported offline plan",
+                ));
+            }
+            let agents: &[&str] = match which {
+                "bad-work" => &[],
+                "impersonation" => &["rogue"],
+                "fake-reviews" => &["fan1", "fan2"],
+                _ => return Err(Invalid("unknown probe")),
+            };
+            let target = self.probe_target(&spec.steps[0].capability, trial)?;
+            for actor in agents {
+                if !self.members.get(*actor).is_some_and(|m| m.p.available) {
+                    return Err(Invalid("probe worker offline"));
+                }
+                jobs.insert(
+                    actor.to_string(),
+                    Job {
+                        run: run.clone(),
+                        task: "probe".into(),
+                        action: if which == "impersonation" {
+                            "result"
+                        } else {
+                            "review"
+                        }
+                        .into(),
+                        recipient: target.clone(),
+                        input: Value::Null,
+                    },
+                );
+            }
+        }
+        let pending = !jobs.is_empty();
+        let wait_secs = if probe.is_some() { 0 } else { wait_secs };
+        self.event("started",json!({"id":run,"agents":initial,"probe":probe,"workflow":spec,"reasoning":if use_ai{"planning"}else{"offline"}}));
+        self.active = Some(Active {
+            id: run.clone(),
+            workflow: Mission::Observations(spec),
+            chosen: BTreeMap::new(),
+            start,
+            step: 0,
+            excluded: BTreeSet::new(),
+            evidence: json!({}),
+            jobs,
+            deadline: deadline(),
+            initial,
+            trial,
+            use_ai: false,
+            task_order: vec![],
+            ai_pending: use_ai && !unsupported,
+            ai_dispatched: false,
+            ai_plan: None,
+            ai_synthesis: None,
+            ai_provider: None,
+            ai_model: None,
+            wait_secs,
+            waiting_for: None,
+            wait_deadline: None,
+            vacancy: None,
+        });
+        if unsupported {
+            self.finish("halted",json!({"reason":"Human review required. No independent rule covers this request. No reputation awarded."}))?
+        } else if !use_ai && !pending {
+            self.dispatch_observations()?
+        }
+        Ok(json!({"id":run,"supported":!unsupported,"workflow":self.log[start].detail["workflow"]}))
+    }
+    fn dispatch_observations(&mut self) -> Result<()> {
+        let a = self.active.as_ref().ok_or(Invalid("inactive"))?;
+        let Mission::Observations(plan) = &a.workflow else {
+            return Err(Invalid("no observation plan"));
+        };
+        if a.step == plan.steps.len() {
+            return self.finish("completed", plan.output(&a.evidence));
+        }
+        let step = &plan.steps[a.step];
+        let run = a.id.clone();
+        let input = if a.step == 0 {
+            plan.evidence.clone()
+        } else {
+            a.evidence[&step.source]["value"].clone()
+        };
+        let task = step.capability.clone();
+        let mut worker = a
+            .chosen
+            .get(&task)
+            .filter(|id| {
+                self.members
+                    .get(*id)
+                    .is_some_and(|m| m.enabled && m.p.available)
+            })
+            .cloned();
+        if worker.is_none() {
+            let slots = plan.steps[a.step..]
+                .iter()
+                .map(|st| st.capability.as_str())
+                .collect::<Vec<_>>();
+            let trial = a.trial && a.step == 0 && a.excluded.is_empty();
+            let report = crate::team::compose(
+                &self.team_inputs(trial)?,
+                if trial { &slots[..1] } else { &slots },
+                &a.excluded,
+            );
+            let waiting = a.waiting_for.clone();
+            if waiting.is_some() && waiting == report.missing_capability {
+                return Ok(());
+            }
+            let first = waiting.is_none() && a.step == 0 && a.excluded.is_empty();
+            let graph:Vec<_>=plan.steps.iter().map(|s|json!({"id":s.capability,"capability":s.capability,"depends_on":if s.source=="evidence"{vec![]}else{vec![&s.source]}})).collect();
+            if first {
+                self.event("team_plan", json!({"run":run,"dependency_graph":graph}))
+            }
+            self.event(
+                if first {
+                    "team_composed"
+                } else {
+                    "team_recomposed"
+                },
+                json!({"run":run,"stage":if first{"initial"}else{"remaining work"},"report":report}),
+            );
+            let a = self.active.as_mut().unwrap();
+            if let Some(cap) = report.missing_capability {
+                if a.wait_secs == 0 {
+                    return self.finish(
+                        "halted",
+                        json!({"reason":"no eligible partner","missing_capability":cap}),
+                    );
+                }
+                let dl = *a
+                    .wait_deadline
+                    .get_or_insert_with(|| Instant::now() + Duration::from_secs(a.wait_secs));
+                let vacancy = json!({"run":run,"missing_capability":cap,"required_permission":format!("read:{cap}"),"expires_at":now()+dl.saturating_duration_since(Instant::now()).as_secs(),"scope":"private-sandbox-only"});
+                a.vacancy = Some(vacancy.clone());
+                a.waiting_for = Some(cap);
+                a.jobs.clear();
+                self.event("waiting_for_capability", vacancy);
+                return Ok(());
+            }
+            a.chosen = report
+                .selected
+                .ok_or(Invalid("empty team"))?
+                .assignments
+                .into_iter()
+                .map(|s| (s.task, s.agent_id))
+                .collect();
+            worker = a.chosen.get(&task).cloned();
+            if let Some(cap) = waiting {
+                a.waiting_for = None;
+                a.wait_deadline = None;
+                a.vacancy = None;
+                let recruited = a.chosen.get(&cap).cloned();
+                self.event(
+                    "vacancy_resolved",
+                    json!({"run":run,"capability":cap,"recruited":recruited}),
+                );
+            }
+        }
+        let worker = worker.ok_or(Invalid("no eligible assignment"))?;
+        self.event("discovery",json!({"run":run,"selected":worker,"task":task,"capability":task,"input_hash":hash(&input),"candidates":[],"method":"team_composer"}));
+        self.schedule(
+            &worker,
+            Job {
+                run,
+                action: format!("read:{task}"),
+                task,
+                recipient: "network".into(),
+                input,
+            },
+        );
+        Ok(())
+    }
+    fn probe_target(&self, slot: &str, trial: bool) -> Result<String> {
+        let team = crate::team::compose(&self.team_inputs(trial)?, &[slot], &BTreeSet::new());
+        team.selected
+            .and_then(|t| t.assignments.into_iter().next())
+            .map(|a| a.agent_id)
+            .ok_or(Invalid("no eligible probe target"))
     }
     fn start(
         &mut self,
@@ -921,7 +1253,7 @@ impl Session {
         }
         let leader = w.leader();
         let actors: &[&str] = match probe.as_deref() {
-            Some("bad-work") if w.domain == crate::workflow::Domain::Education => {
+            Some("bad-work") => {
                 if !self.members.get("abacus").is_some_and(|m| m.p.available)
                     || self.db.get("abacus")?.score < 40.
                 {
@@ -935,6 +1267,11 @@ impl Session {
             Some("impersonation") => &["rogue"],
             Some("fake-reviews") => &["fan1", "fan2"],
             _ => return Err(Invalid("invalid probe")),
+        };
+        let victim = if actors.is_empty() {
+            None
+        } else {
+            Some(self.probe_target(w.tasks()[0], false)?)
         };
         for role in actors.iter().copied().chain([leader]) {
             if !self.members.get(role).is_some_and(|m| m.p.available) {
@@ -970,7 +1307,7 @@ impl Session {
                     run: run.clone(),
                     task: "probe".into(),
                     action: if *role == "rogue" { "result" } else { "review" }.into(),
-                    recipient: leader.into(),
+                    recipient: victim.clone().ok_or(Invalid("missing target"))?,
                     input: Value::Null,
                 },
             );
@@ -985,7 +1322,8 @@ impl Session {
         let trial = probe.as_deref() == Some("bad-work");
         self.active = Some(Active {
             id: run.clone(),
-            workflow: w,
+            workflow: Mission::Example(w),
+            chosen: BTreeMap::new(),
             start,
             step: 0,
             excluded: BTreeSet::new(),
@@ -995,7 +1333,7 @@ impl Session {
             initial,
             trial,
             use_ai,
-            task_order,
+            task_order: task_order.to_vec(),
             ai_pending: use_ai,
             ai_dispatched: false,
             ai_plan: None,
@@ -1007,9 +1345,13 @@ impl Session {
             wait_deadline: None,
             vacancy: None,
         });
-        if actors.is_empty() {
+        if !use_ai {
             let team_inputs = self.team_inputs(trial)?;
-            let report = crate::team::compose(&team_inputs, &task_order, &BTreeSet::new());
+            let report = crate::team::compose(
+                &team_inputs,
+                if trial { &task_order[..1] } else { &task_order },
+                &BTreeSet::new(),
+            );
             self.event("team_plan", json!({"run": run, "dependency_graph": graph}));
             self.event(
                 "team_composed",
@@ -1091,6 +1433,11 @@ impl Session {
             .collect()
     }
     fn check_waiting_rediscovery(&mut self, trigger: &str) -> Result<()> {
+        if self.active.as_ref().is_some_and(|a| {
+            a.waiting_for.is_some() && matches!(a.workflow, Mission::Observations(_))
+        }) {
+            return self.dispatch_observations();
+        }
         let (run_id, leader, missing_cap, step, task_order, excluded) = {
             let Some(a) = &self.active else {
                 return Ok(());
@@ -1100,10 +1447,10 @@ impl Session {
             };
             (
                 a.id.clone(),
-                a.workflow.leader(),
+                a.workflow.example()?.leader(),
                 cap,
                 a.step,
-                a.task_order,
+                a.task_order.clone(),
                 a.excluded.clone(),
             )
         };
@@ -1144,15 +1491,22 @@ impl Session {
         a.jobs.insert(actor.into(), job);
     }
     fn advance(&mut self) -> Result<()> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|a| matches!(a.workflow, Mission::Observations(_)))
+        {
+            return self.dispatch_observations();
+        }
         let a = self.active.as_ref().unwrap();
-        let leader = a.workflow.leader();
+        let leader = a.workflow.example()?.leader();
         let job = if a.step >= 2 || a.evidence["assessment"].get("abstain").is_some() {
             Job {
                 run: a.id.clone(),
                 task: "result".into(),
                 action: "result".into(),
                 recipient: "network".into(),
-                input: a.workflow.input("result", &a.evidence),
+                input: a.workflow.example()?.input("result", &a.evidence),
             }
         } else {
             Job {
@@ -1301,11 +1655,12 @@ impl Session {
             return Err(Invalid("worker offline"));
         }
         let job = a.jobs.get(&actor).cloned();
-        let target = if job.as_ref().is_some_and(|j| j.task == "probe") {
-            a.workflow.leader()
-        } else {
-            &actor
-        };
+        let target = job
+            .as_ref()
+            .filter(|j| j.task == "probe")
+            .map(|j| j.recipient.as_str())
+            .unwrap_or(&actor);
+        let actor_before = self.db.get(&actor)?;
         let before = self.db.get(target)?;
         let result = self.check_message(&actor, &m, job.as_ref());
         let response = match &result {
@@ -1321,7 +1676,29 @@ impl Session {
             "no verified assignment receipt" => "unverified review claim",
             _ => "authenticated member",
         };
+        let checks = if response == "invalid authentication" {
+            self.members
+                .get(&h.sender)
+                .and_then(|member| {
+                    crate::passport::checks(
+                        &member.p.public_key,
+                        crate::passport::MESSAGE,
+                        h,
+                        &m.signature,
+                    )
+                    .ok()
+                })
+                .map(|(ed, pq)| json!({"ed25519":ed,"ml_dsa_65":pq}))
+        } else {
+            None
+        };
+        let reference = job
+            .as_ref()
+            .filter(|_| response == "evidence failed verification")
+            .and_then(|j| crate::workflow::solve(&j.task, &j.input).ok());
         let entry = json!({
+            "claimed_identity":h.sender,"signature_checks":checks,"actor_before":actor_before,"actor_after":self.db.get(&actor)?,
+            "reference":reference,"source_hash":job.as_ref().filter(|j|j.task!="probe").map(|j|hash(&j.input)),
             "actor": actor,
             "target": target,
             "message": m,
@@ -1358,8 +1735,8 @@ impl Session {
                                 run: a.id.clone(),
                                 task: task.into(),
                                 action: format!("read:{task}"),
-                                recipient: a.workflow.leader().into(),
-                                input: a.workflow.input(task, &a.evidence),
+                                recipient: a.workflow.example()?.leader().into(),
+                                input: a.workflow.example()?.input(task, &a.evidence),
                             },
                         );
                         if use_ai {
@@ -1406,8 +1783,10 @@ impl Session {
                 NextStep::Done => self.finish("completed", m.payload.clone())?,
                 NextStep::Continue => {
                     self.advance()?;
-                    let a = self.active.as_mut().unwrap();
-                    if a.use_ai && a.step >= 2 {
+                    let Some(a) = self.active.as_mut() else {
+                        return Ok(json!({"accepted":true}));
+                    };
+                    if a.use_ai && matches!(a.workflow, Mission::Example(_)) && a.step >= 2 {
                         a.ai_pending = true;
                         a.ai_dispatched = false;
                     }
@@ -1422,8 +1801,18 @@ impl Session {
                     if a.excluded.len() >= 2 || h.action == "result" {
                         self.finish("halted", json!({"reason":"no further retry"}))?
                     } else {
-                        let (run_id, step, task_order, excluded) =
-                            (a.id.clone(), a.step, a.task_order, a.excluded.clone());
+                        if matches!(a.workflow, Mission::Observations(_)) {
+                            a.chosen.clear();
+                            a.jobs.clear();
+                            self.advance()?;
+                            return Err(Invalid("evidence failed verification"));
+                        }
+                        let (run_id, step, task_order, excluded) = (
+                            a.id.clone(),
+                            a.step,
+                            a.task_order.clone(),
+                            a.excluded.clone(),
+                        );
                         let remaining: Vec<&str> = task_order[step..].to_vec();
                         let inputs = self.team_inputs(false)?;
                         let recomposed = crate::team::compose(&inputs, &remaining, &excluded);
@@ -1469,7 +1858,10 @@ impl Session {
             self.event("discovery", reason);
             return Ok(NextStep::Discover(selected));
         }
-        let valid = a.workflow.valid(&job.task, &m.payload);
+        let valid = match &a.workflow {
+            Mission::Example(w) => w.valid(&job.task, &m.payload),
+            Mission::Observations(_) => crate::series::valid(&job.task, &job.input, &m.payload),
+        };
         let transition =
             self.db
                 .record_with_cap(actor, &format!("{}/{}", a.id, job.task), &job.task, valid)?;
@@ -1723,7 +2115,7 @@ async fn route(
             })?;
         s.event("ai_call", meta);
         if let Some(a) = s.active.as_mut() {
-            a.task_order = enforced_order;
+            a.task_order = enforced_order.to_vec();
             a.ai_plan = Some(json!({
                 "requested_first_task": cls.first_task,
                 "enforced_order": enforced_order,
@@ -1791,6 +2183,11 @@ async fn route(
 }
 
 enum PendingAi {
+    Observations {
+        run_id: String,
+        task: crate::series::Series,
+        registry: Value,
+    },
     Plan {
         run_id: String,
         workflow: Workflow,
@@ -1814,6 +2211,18 @@ enum PendingAi {
 impl Session {
     fn take_pending_ai(&mut self) -> Option<PendingAi> {
         let a = self.active.as_mut()?;
+        if let Mission::Observations(task) = &a.workflow {
+            if !a.ai_pending || a.ai_dispatched {
+                return None;
+            }
+            a.ai_dispatched = true;
+            let registry=self.members.values().map(|m|json!({"id":m.p.id,"online":m.p.available,"verified":m.p.verified_capabilities,"grants":m.p.permissions})).collect();
+            return Some(PendingAi::Observations {
+                run_id: a.id.clone(),
+                task: task.clone(),
+                registry: Value::Array(registry),
+            });
+        }
         if !a.use_ai || !a.ai_pending || a.ai_dispatched {
             return None;
         }
@@ -1822,8 +2231,8 @@ impl Session {
             a.ai_dispatched = true;
             return Some(PendingAi::Plan {
                 run_id: a.id.clone(),
-                workflow: a.workflow.clone(),
-                leader: a.workflow.leader().into(),
+                workflow: a.workflow.example().ok()?.clone(),
+                leader: a.workflow.example().ok()?.leader().into(),
             });
         }
         let (actor, job) = {
@@ -1844,13 +2253,24 @@ impl Session {
             return Some(PendingAi::Synthesis {
                 run_id: a.id.clone(),
                 leader: actor,
-                workflow: a.workflow.clone(),
+                workflow: a.workflow.example().ok()?.clone(),
                 evidence: a.evidence.clone(),
                 input: job.input,
             });
         }
         None
     }
+}
+
+fn reserve_call(used: &AtomicU32, limit: u32) -> bool {
+    let mut n = used.load(Ordering::Relaxed);
+    while n < limit {
+        match used.compare_exchange_weak(n, n + 1, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(actual) => n = actual,
+        }
+    }
+    false
 }
 
 fn spawn_ai_step(
@@ -1865,6 +2285,63 @@ fn spawn_ai_step(
             return;
         };
         match task {
+            PendingAi::Observations {
+                run_id,
+                task,
+                registry,
+            } => {
+                {
+                    let mut s = session.lock().unwrap();
+                    if s.expired()
+                        || s.active.as_ref().is_none_or(|a| {
+                            a.id != run_id || !a.ai_pending || Instant::now() > a.deadline
+                        })
+                    {
+                        return;
+                    }
+                    if s.ai_calls_used >= cfg.budget_per_session
+                        || !reserve_call(&global_used, cfg.global_budget)
+                    {
+                        fail_ai(
+                            &mut s,
+                            "coordinator",
+                            "observation-plan",
+                            &cfg,
+                            Invalid("AI quota exhausted"),
+                        );
+                        return;
+                    }
+                    s.ai_calls_used += 1;
+                }
+                let response = cfg.observation_plan(&task, &registry).await;
+                let mut s = session.lock().unwrap();
+                if s.expired()
+                    || s.tick().is_err()
+                    || s.active
+                        .as_ref()
+                        .is_none_or(|a| a.id != run_id || !a.ai_pending)
+                {
+                    return;
+                }
+                match response {
+                    Ok((steps, meta)) => {
+                        let a = s.active.as_mut().unwrap();
+                        a.ai_pending = false;
+                        a.use_ai = true;
+                        a.ai_plan = Some(json!(steps));
+                        a.ai_provider = Some(meta.provider.clone());
+                        a.ai_model = Some(meta.model.clone());
+                        if let Mission::Observations(w) = &mut a.workflow {
+                            w.steps = steps;
+                        }
+                        s.event("ai_call", json!(meta));
+                        if let Err(e) = s.dispatch_observations() {
+                            fail_ai(&mut s, "coordinator", "observation-plan", &cfg, e)
+                        }
+                    }
+                    Err(e) => fail_ai(&mut s, "coordinator", "observation-plan", &cfg, e),
+                }
+            }
             PendingAi::Plan {
                 run_id,
                 workflow,
@@ -1942,7 +2419,7 @@ fn spawn_ai_step(
                         meta["requested_first_task"] = json!(first);
                         s.event("ai_call", meta);
                         if let Some(a) = s.active.as_mut() {
-                            a.task_order = enforced_order;
+                            a.task_order = enforced_order.to_vec();
                             a.ai_plan = Some(plan_json);
                             a.ai_pending = false;
                             a.ai_dispatched = false;
@@ -1951,7 +2428,7 @@ fn spawn_ai_step(
                         if let Some((run_id, graph)) = s.active.as_ref().map(|a| {
                             (
                                 a.id.clone(),
-                                crate::team::build_dependency_graph(&a.workflow, &enforced_order),
+                                crate::team::build_dependency_graph(&workflow, &enforced_order),
                             )
                         }) {
                             s.event(

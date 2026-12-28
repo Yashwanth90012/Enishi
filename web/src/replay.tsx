@@ -53,7 +53,7 @@ function foldReceiptState(receipt: Data, cursor: number): FoldedState {
           agents[p.id] = {
             profile: p,
             enabled: true,
-            reputation: { successes: 0, failures: 0, score: 50 },
+            reputation: d.reputation,
             capability_reputation: {},
           };
           online[p.id] = false;

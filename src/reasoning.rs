@@ -387,6 +387,52 @@ impl ProviderConfig {
         Ok(ProviderCallOutput { value, meta })
     }
 
+    pub async fn observation_plan(
+        &self,
+        task: &crate::series::Series,
+        registry: &Value,
+    ) -> Result<(Vec<crate::series::Step>, AiCallMeta)> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Output {
+            steps: Vec<crate::series::Step>,
+        }
+        let ops: Vec<_> = crate::claims::VERIFIABLE
+            .iter()
+            .filter(|c| crate::series::known(c))
+            .collect();
+        let schema = json!({"type":"object","additionalProperties":false,"properties":{"steps":{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{"capability":{"type":"string","enum":ops},"source":{"type":"string"}},"required":["capability","source"]}}},"required":["steps"]});
+        let user=json!({"task":task.prompt,"fictional_input":task.evidence,"registry":registry,"trusted_rules":ops}).to_string();
+        let (raw,mut meta)=self.complete_structured(StructuredReq{actor:"coordinator",stage:"observation-plan",system:"Derive a dependency chain for this task on fictional integers. Use the registry to identify relevant capabilities. Include any missing required capability for recruitment. Only use trusted rules. Source is evidence for the first step, then the exact preceding capability. Unique means sorted distinct values. If an online agent is verified and granted read:numbers.distinct-count, prefer that single operation to unique then count. Otherwise use unique then count for distinct counts. Never omit a transformation. Return empty steps if unsupported. Do not output answers.",user:&user,schema_name:"observation_plan",schema,max_tokens:480}).await?;
+        let output: Output =
+            serde_json::from_str(&raw).map_err(|_| Invalid("malformed planner result"))?;
+        let fused = output
+            .steps
+            .iter()
+            .any(|s| s.capability == "numbers.distinct-count");
+        let available = registry.as_array().is_some_and(|agents| {
+            agents.iter().any(|a| {
+                a["online"] == true
+                    && a["verified"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(|c| c == "numbers.distinct-count"))
+                    && a["grants"]
+                        .as_array()
+                        .is_some_and(|v| v.iter().any(|g| g == "read:numbers.distinct-count"))
+            })
+        });
+        if !task.permits(&output.steps) || output.steps.is_empty() || (fused && !available) {
+            return Err(Invalid(
+                "planner graph inconsistent with the independent task rules",
+            ));
+        }
+        meta.verified = true;
+        meta.verified_summary = format!(
+            "Checked {} dependencies against the requested transformations",
+            output.steps.len()
+        );
+        Ok((output.steps, meta))
+    }
     pub async fn classify_and_plan(
         &self,
         user_prompt: &str,
@@ -408,12 +454,18 @@ impl ProviderConfig {
             "required": ["supported", "domain", "case", "first_task", "required_capabilities", "rationale", "reject_reason"],
             "additionalProperties": false
         });
+        let school: Value = serde_json::from_str(include_str!("../fixtures/education.json"))?;
+        let orders: Value = serde_json::from_str(include_str!("../fixtures/orders.json"))?;
+        let ids: std::collections::BTreeMap<_, _> = orders
+            .as_object()
+            .ok_or(Invalid("invalid orders"))?
+            .iter()
+            .map(|(k, v)| (k, &v["invoice"]["order"]))
+            .collect();
         let prompt = format!(
-            "Classify this user task for ENISHI's synthetic sandbox. Supported fixtures ONLY:\n\
-- education: learner K-17 math rubric (case: 'standard', 'missing', or 'conflict'); tasks: assessment, curriculum.\n\
-- finance: invoice reconciliation for P-01 ('matching'), P-02 ('mismatch'), or P-03 ('missing'); tasks: po, receipt.\n\
-Reject any real personal data, payments, money transfers, external tools, emails, unknown order IDs (e.g. P-99), or unrelated requests with supported=false and a clear reject_reason.\n\
-User request: {user_prompt}"
+            "Route only named fictional examples. Education learner {} cases standard, missing, conflict. Finance cases and order IDs {}. Reject unknown records, external actions or unrelated tasks. User request: {user_prompt}",
+            school["learner"],
+            json!(ids)
         );
         let (raw, mut meta) = self
             .complete_structured(StructuredReq {
@@ -775,7 +827,7 @@ pub fn classify_offline(prompt: &str) -> Result<TaskClassification> {
     ] {
         if lower.contains(blocked) {
             return Ok(reject(
-                "Unsupported action: ENISHI only runs isolated fictional Education and Finance verification (no payments, transfers, emails, or real data).",
+                "Unsupported action. No payments, transfers, emails or real data.",
             ));
         }
     }
@@ -788,46 +840,52 @@ pub fn classify_offline(prompt: &str) -> Result<TaskClassification> {
                 .take_while(|b| b.is_ascii_digit())
                 .count();
             let oid = &lower[i..i + 2 + end];
-            return match oid {
-                "p-01" => Ok(TaskClassification {
-                    supported: true,
-                    domain: "finance".into(),
-                    case: "matching".into(),
-                    first_task: "po".into(),
-                    required_capabilities: vec!["po".into(), "receipt".into()],
-                    rationale: "Offline parser matched fictional order P-01 (matching fixture)."
-                        .into(),
-                    reject_reason: String::new(),
-                }),
-                "p-02" => Ok(TaskClassification {
-                    supported: true,
-                    domain: "finance".into(),
-                    case: "mismatch".into(),
-                    first_task: "po".into(),
-                    required_capabilities: vec!["po".into(), "receipt".into()],
-                    rationale: "Offline parser matched fictional order P-02 (mismatch fixture)."
-                        .into(),
-                    reject_reason: String::new(),
-                }),
-                "p-03" => Ok(TaskClassification {
-                    supported: true,
-                    domain: "finance".into(),
-                    case: "missing".into(),
-                    first_task: "po".into(),
-                    required_capabilities: vec!["po".into(), "receipt".into()],
-                    rationale:
-                        "Offline parser matched fictional order P-03 (missing receipt fixture)."
-                            .into(),
-                    reject_reason: String::new(),
-                }),
-                _ => Ok(reject(&format!(
-                    "Order '{}' is not in the synthetic sandbox fixtures (available: P-01 matching, P-02 mismatch, P-03 missing receipt).",
-                    oid.to_ascii_uppercase()
-                ))),
-            };
+            let orders: Value = serde_json::from_str(include_str!("../fixtures/orders.json"))?;
+            for (case, order) in orders.as_object().ok_or(Invalid("invalid orders"))? {
+                if order["invoice"]["order"]
+                    .as_str()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(oid))
+                {
+                    let wf = crate::workflow::Workflow {
+                        domain: crate::workflow::Domain::Finance,
+                        case: case.clone(),
+                    };
+                    return Ok(TaskClassification {
+                        supported: true,
+                        domain: "finance".into(),
+                        case: case.clone(),
+                        first_task: wf.tasks()[0].into(),
+                        required_capabilities: wf.tasks().map(String::from).to_vec(),
+                        rationale: format!(
+                            "Matched order {} in the fictional input catalog.",
+                            oid.to_ascii_uppercase()
+                        ),
+                        reject_reason: String::new(),
+                    });
+                }
+            }
+            return Ok(reject(&format!(
+                "Order {} is absent from the fictional input catalog.",
+                oid.to_ascii_uppercase()
+            )));
         }
     }
-    if lower.contains("k-17")
+    let school: Value = serde_json::from_str(include_str!("../fixtures/education.json"))?;
+    let learner = school["learner"]
+        .as_str()
+        .ok_or(Invalid("invalid learner"))?;
+    let learner_id = learner
+        .split_whitespace()
+        .last()
+        .ok_or(Invalid("missing learner id"))?
+        .to_ascii_lowercase();
+    if lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+        .any(|s| s.starts_with("k-") && s != learner_id)
+    {
+        return Ok(reject("Unknown fictional learner"));
+    }
+    if lower.contains(&learner_id)
         || lower.contains("learning plan")
         || lower.contains("curriculum")
         || lower.contains("education")
@@ -848,7 +906,7 @@ pub fn classify_offline(prompt: &str) -> Result<TaskClassification> {
             case: case.into(),
             first_task: "assessment".into(),
             required_capabilities: vec!["assessment".into(), "curriculum".into()],
-            rationale: format!("Offline parser matched fictional learner K-17 ({case} rubric)."),
+            rationale: format!("Matched {learner} ({case} rubric)."),
             reject_reason: String::new(),
         });
     }
@@ -871,7 +929,7 @@ pub fn classify_offline(prompt: &str) -> Result<TaskClassification> {
         });
     }
     Ok(reject(
-        "Unrecognized task. Try a fictional Education request (e.g., learner K-17 learning plan) or Finance reconciliation (invoice P-01, P-02, or P-03).",
+        "No verifiable example matched. Provide fictional observations and an operation, or request human review.",
     ))
 }
 

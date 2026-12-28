@@ -10,23 +10,7 @@ import {
   Cpu,
 } from "lucide-react";
 
-export const edu = ["coach", "analyst", "specialist"],
-  fin = ["fin", "supply", "dock"],
-  base = [...edu, ...fin];
-
-export const names: Record<string, string> = {
-  coach: "Learning Coach",
-  analyst: "Assessment Analyst",
-  specialist: "Curriculum Specialist",
-  fin: "Finance Agent",
-  supply: "Procurement Agent",
-  dock: "Receiving Agent",
-  rogue: "Impostor",
-  abacus: "Rogue Specialist",
-  fan1: "Reviewer A",
-  fan2: "Reviewer B",
-};
-
+const base=["coach","analyst","specialist","fin","supply","dock"];
 // Warm tactile clay palette suited for porcelain / pearl-white surfaces.
 const clayColors: Record<string, [string, string]> = {
   coach: ["#DFC38F", "#9E7D47"],

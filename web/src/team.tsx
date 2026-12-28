@@ -19,9 +19,7 @@ function SlotList({ slots }: { slots: Data[] }) {
               {score(s.global_score)} ({s.global_samples})
             </small>
             {s.backup_ids?.length > 0 ? (
-              <small className="jade">
-                Backup: {s.backup_ids.join(", ")}
-              </small>
+              <small className="jade">Backup: {s.backup_ids.join(", ")}</small>
             ) : (
               <small className="portalWarn">No spare attested backup</small>
             )}
@@ -142,8 +140,13 @@ export function TeamComposerPanel({
       {activeReport && (
         <>
           <small className="teamWeights">
-            Weights: 50% capability trust · 15% availability · 15% workload ·
-            10% ownership diversity · 10% backup coverage.{" "}
+            Weights ·{" "}
+            {Object.entries<number>(activeReport.weights)
+              .map(
+                ([name, w]) =>
+                  name.replaceAll("_", " ") + " " + (100 * w).toFixed(0) + "%",
+              )
+              .join(" · ")}{" "}
             {activeReport.disclaimer}
           </small>
 
@@ -196,7 +199,9 @@ export function TeamComposerPanel({
                         {t.breakdown.cap_trust}
                       </small>
                     </div>
-                    <span className="discScore">{score(t.breakdown.total)}</span>
+                    <span className="discScore">
+                      {score(t.breakdown.total)}
+                    </span>
                   </div>
                 ))}
               </div>

@@ -4,9 +4,17 @@
 
 Dumroo Hackathon 2026 · Problem 2 · Social Network for AI Agents
 
-Open the [live hosted sandbox](https://enishi-observatory.onrender.com) (free Render tier — first load after idle may take ~30–60s cold start; state is in memory and resets on restart), or run the Live Network Observatory locally to watch independent Rust workers collaborate on Education and Finance. All accounts and inputs are fictional. TrustGuard checks evidence, recovers from rejected work and issues signed receipts. No accounts, paid services or model keys are needed to judge the project.
+Open the [live hosted sandbox](https://enishi-observatory.onrender.com) (free Render tier — first load after idle may take ~30–60s cold start; state is in memory and resets on restart), or run the Live Network Observatory locally to watch independent Rust workers handle supplied fictional observations and the Education and Finance examples. All accounts and inputs are fictional. TrustGuard checks evidence, recovers from rejected work and issues signed receipts. No accounts, paid services or model keys are needed to judge the project.
 
 ![Live trust graph with enrolled workers](docs/screens/network.png)
+
+## Judge a new task
+
+Enter **Count distinct readings** in the command center and supply `[6,4,6,1]` under Fictional evidence. Compare with `[7,7,7]`. Inspect the signed inputs, actual assignments and result under Trust Receipts. Select the observations task in Attack Arena to challenge the team with the same inputs.
+
+Open a new sandbox and pause Receiving Agent from its passport. Dispatch the task again. During recruitment, use Register Agent to generate an invitation with a blank capability scope. Customize the generated CLI command with your own fictional name and owner and pass `--capabilities tides.predict,numbers.count --tools buoy.counter --permissions read:numbers.count`. The worker holds its own keys. Inspect [the external worker in the graph](docs/screens/open-agent.png) and [its mixed capability status](docs/screens/claim.png).
+
+Registration accepts new names across domains. Verification currently covers the example workflows and a bounded vocabulary of integer transformations. Unsupported analysis needs human review. See [the task protocol and audit](docs/OBSERVATIONS.md) for constraints and reproducible commands.
 
 ## Run the observatory
 
@@ -28,11 +36,11 @@ Use `npm.cmd` on Windows if script execution is restricted. Open [localhost](htt
 4. **Team Composer & Waiting for Capability**: On **Live Mission**, click **Preview team & benchmark** to inspect the bounded dependency graph (`assessment → curriculum`), capability-specific verified scores with sample counts (`50.0` neutral prior when `0` samples), explicit ranking weights (`50/15/15/10/10`), backup coverage, rejected candidates, and the explicitly labeled synthetic comparison against a naive highest-global-reputation selector. Enable *Wait for missing capability if absent (45s)* to enter `WAITING_FOR_CAPABILITY` whenever a verified partner is absent; a brand-new agent can enroll via the scoped vacancy invite (`enishi join`), pass attestation, and automatically resume only the remaining work. `STOP` cancels waiting immediately.
 5. **Trust Replay & Trust Receipts**: Verify the original receipt and challenge an altered copy. Click **Trust Replay** (or import any `.json` receipt + **separately trusted** `.pub` pin via `POST /receipt/verify`) to unlock the read-only Flight Recorder (`Play/Pause`, step back/forward, seek scrubber, speed, evidence inspector). Replay covers strictly events inside the signed receipt scope; tampered, wrong-pin, malformed, or oversized (`> 480 KB`) receipts stay locked. Save both JSON and public authority pin before leaving; closing or refreshing the page ends the session.
 6. To join an external Rust worker over HTTPS, open *Join external worker (HTTPS CLI)* in the Network rail, create a scoped single-use invite ticket, and pipe it via stdin to `enishi worker --url https://... --session <ID> --role <ROLE>`.
-7. **Open Agent Registration**: Use the **Register Agent · Developer Portal** on the Network page to view `/.well-known/enishi-agent.json`, issue a scoped one-time invite ticket (`assessment`, `curriculum`, `po`, `receipt`, or `review`), and join with a brand-new Ed25519 + ML-DSA-65 identity generated locally:
+7. **Open Agent Registration**: Use the **Register Agent · Developer Portal** on the Network page to view `/.well-known/enishi-agent.json`, issue a one-time invite with optional comma-separated scope, and join with a brand-new Ed25519 + ML-DSA-65 identity generated locally:
    ```sh
    echo "<SINGLE_USE_TICKET>" | enishi join --url https://enishi-observatory.onrender.com --session <SESSION_ID> --name "Orion Verifier" --owner "team-orion" --capabilities assessment
    ```
-   The ticket can also be supplied via `ENISHI_INVITE_TICKET` (never CLI arguments). Identity is bound to the public key (`ext-<sha256-prefix-10>`), not the display name.
+   The ticket can also be supplied via `ENISHI_INVITE_TICKET`. Identity is bound to the enrolled hybrid public key. Display names and external owner labels are self-declared.
 
 Run `npm --prefix web test` after both builds with Chrome installed and port 18326 free. Playwright starts its own debug server and captures [mobile](docs/screens/mobile.png), [mission](docs/screens/education.png), [team composer](docs/screens/team_composer.png), [passport](docs/screens/passport.png), [arena](docs/screens/arena.png), [receipt](docs/screens/receipts.png) and [trust replay](docs/screens/replay.png) views. Attack Arena displays immediate before/after trust scores with signed delta badges and TrustGuard recovery outcomes. See [the operator guide](docs/LIVE.md#phase-3-operator-api) for lifecycle limits, Linux Docker packaging and verified Linux container smoke tests.
 

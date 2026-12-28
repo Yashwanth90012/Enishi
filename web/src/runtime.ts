@@ -97,17 +97,12 @@ export function useLive() {
         if (!ended) {
           setCatalog(c);
           void poll();
-          // Autonomously launch the 6 predefined honest workers so they self-enroll via /enroll + attestation.
-          for (const role of [
-            "coach",
-            "analyst",
-            "specialist",
-            "fin",
-            "supply",
-            "dock",
-          ]) {
+          for (const [role, entry] of Object.entries<Data>(c.roles)) {
+            if (!entry.autostart) continue;
             if (ended || ref.current !== s) break;
-            void cmd({ op: "launch", role }).catch(() => {});
+            void cmd({ op: "launch", role }).catch((e) => {
+              if (!ended) setError(String(e));
+            });
           }
         }
       } catch (e) {

@@ -99,7 +99,12 @@ pub(crate) fn verify(pin: &str, domain: &str, data: &impl Serialize, proof: &Pro
         _ => Err(bad()),
     }
 }
-fn checks(pin: &str, domain: &str, data: &impl Serialize, proof: &Proof) -> Result<(bool, bool)> {
+pub(crate) fn checks(
+    pin: &str,
+    domain: &str,
+    data: &impl Serialize,
+    proof: &Proof,
+) -> Result<(bool, bool)> {
     if proof.policy != POLICY {
         return Err(bad());
     }

@@ -43,10 +43,21 @@ impl Receipt {
         use crate::{reputation::Stats, workflow::Workflow};
         use std::collections::BTreeSet;
         let summary = &self.summary;
-        let w: Workflow = serde_json::from_value(summary["workflow"].clone())?;
-        w.validate()?;
+        let mut verified = json!({});
+        let mut index = 0;
+        let (example, series, sources) = if summary["workflow"]["domain"] == "observations" {
+            let task: crate::series::Series = serde_json::from_value(summary["workflow"].clone())?;
+            task.check()?;
+            let sources = task.sources();
+            (None, Some(task), sources)
+        } else {
+            let w: Workflow = serde_json::from_value(summary["workflow"].clone())?;
+            w.validate()?;
+            let sources = w.sources();
+            (Some(w), None, sources)
+        };
         let mut agents = summary["initial"].clone();
-        if w.sources() != summary["sources"]
+        if sources != summary["sources"]
             || self.events.first().is_none_or(|e| {
                 e.kind != "started"
                     || e.detail["agents"] != agents
@@ -126,7 +137,31 @@ impl Receipt {
                 continue;
             }
             let task = h.action.strip_prefix("read:").unwrap_or("result");
-            let valid = w.valid(task, &msg.payload);
+            let valid = if let Some(w) = &series {
+                let node = w.steps.get(index).ok_or(Invalid("unexpected operation"))?;
+                if node.capability != task || h.recipient != "network" {
+                    return Err(Invalid("unexpected dependency"));
+                }
+                let input = if index == 0 {
+                    &w.evidence
+                } else {
+                    &verified[&node.source]["value"]
+                };
+                let ok = crate::series::valid(task, input, &msg.payload);
+                if ok {
+                    verified[task] = msg.payload.clone();
+                    index += 1;
+                    if index == w.steps.len() {
+                        result = Some(w.output(&verified))
+                    }
+                }
+                ok
+            } else {
+                example
+                    .as_ref()
+                    .ok_or(Invalid("invalid workflow"))?
+                    .valid(task, &msg.payload)
+            };
             let before = &agents[&h.sender]["reputation"];
             let s = before["successes"]
                 .as_u64()
