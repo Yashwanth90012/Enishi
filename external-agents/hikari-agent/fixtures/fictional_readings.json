@@ -1,0 +1,8 @@
+{
+  "description": "Fictional calibration datasets for local offline validation only.",
+  "datasets": {
+    "calibration": [12, 5, 12, 8, 5, 20, -3],
+    "sensor_drift": [6, 4, 6, 1, 9, 9, 4],
+    "uniform": [7, 7, 7]
+  }
+}

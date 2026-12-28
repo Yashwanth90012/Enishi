@@ -1,0 +1,7 @@
+/target/
+/.hikari/
+.env
+.env.*
+*.key
+*.seed
+*.ticket

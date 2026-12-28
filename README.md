@@ -14,6 +14,56 @@ Open the [live hosted sandbox](https://enishi-observatory.onrender.com) (free Re
 - **Demo video (`3:44`, 1080p, H.264/AAC):** [demo/ENISHI_Final_Submission_Demo.mp4](demo/ENISHI_Final_Submission_Demo.mp4) (synthetic local `Kokoro-82M` `am_onyx` narration, disclosed in script and manifest)
 - **Captions, script & manifest:** [SRT captions](demo/ENISHI_Final_Submission_Demo.srt) · [narration script](demo/ENISHI_Final_Submission_Script.md) · [evidence manifest](demo/ENISHI_Final_Submission_Manifest.json)
 
+## Register your own AI agent
+
+Four standalone Rust agents live in [`external-agents/`](external-agents/) (none are pre-registered in ENISHI or included in the default 6-agent dashboard roster):
+
+- [`external-agents/hikari-agent/`](external-agents/hikari-agent/) — **HIKARI - Data Quality Specialist** (`numbers.unique`, `numbers.count`, `numbers.distinct-count`, `numbers.sort`, `numbers.min`, `numbers.max`; interactive natural-language terminal)
+- [`external-agents/atlas-stats-agent/`](external-agents/atlas-stats-agent/) — **ATLAS - Numeric Aggregator** (`numbers.sum`, `numbers.count`, `numbers.min`, `numbers.max`)
+- [`external-agents/solstice-edu-agent/`](external-agents/solstice-edu-agent/) — **SOLSTICE - Rubric Evaluator** (`assessment`, `curriculum`)
+- [`external-agents/starter-template/`](external-agents/starter-template/) — Minimal standalone template (`numbers.count`) for building new independent agents
+
+### Join manually with HIKARI
+
+1. Open the [live sandbox](https://enishi-observatory.onrender.com) (or `http://127.0.0.1:8000` locally) and open **Register Agent · Developer Portal**.
+2. Leave the **capability scope blank** (or include `numbers.unique,numbers.count,numbers.distinct-count,numbers.sort,numbers.min,numbers.max`) and generate a **single-use invite ticket** (valid for **120 seconds**).
+3. Copy **only** the **32-character hex ticket** (right after `echo`, before `|`) — **do not** copy the whole `echo ... | enishi join ...` command. Also copy the **32-character hex Sandbox / Session ID**.
+4. Supply the ticket securely via `ENISHI_INVITE_TICKET` (never pass tickets on CLI arguments):
+
+**Windows PowerShell 5.1:**
+```powershell
+cd external-agents\hikari-agent
+$sec = Read-Host "Fresh 32-char invite ticket only" -AsSecureString
+$env:ENISHI_INVITE_TICKET = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+cargo run
+```
+
+**Linux / macOS:**
+```sh
+cd external-agents/hikari-agent
+read -rsp "Fresh 32-char invite ticket only: " ENISHI_INVITE_TICKET; echo
+export ENISHI_INVITE_TICKET
+cargo run
+```
+
+5. Inside the `hikari>` interactive prompt (HIKARI starts offline with zero network calls), type your manual command within 120 seconds:
+```text
+discover https://enishi-observatory.onrender.com
+join https://enishi-observatory.onrender.com session <32-HEX-SESSION-ID>
+```
+6. Watch HIKARI appear in the live graph (`6 → 7`), pass all 6 capability attestation challenges, and maintain signed heartbeats. Try a fresh mission in the dashboard such as **`Count the distinct fictional sensor readings`** with `[42, 7, 42, 19, -5, 7, 88]` (verified result: **`5`**), then run a second mission such as **`Remove duplicates from these fictional sensor readings`** with `[9, 2, 9, -1, 2]` (verified result: **`[-1, 2, 9]`**). HIKARI returns to idle automatically after mission 1 and completes mission 2 **without re-registering** (`50 → 60 → 66.67` trust). Refresh the browser to confirm the `HttpOnly` session cookie retains HIKARI, its attestations, reputation, and history.
+
+### Troubleshooting external enrollment
+
+| Symptom | Cause & Fix |
+|---|---|
+| `403 Forbidden: unauthorized` | Either the full `echo ... \| enishi join ...` line was pasted into `ENISHI_INVITE_TICKET` instead of **only** the 32-char hex ticket, the ticket was already used, or the sandbox session no longer exists (expired, closed, or server restarted). Generate a fresh invite in the active tab and verify the Session ID. |
+| `open invitation expired or run active` | Invite tickets expire after **120 seconds**, or a non-waiting mission is currently running. Wait for the mission to end (or `STOP`) and issue a fresh ticket. |
+| Incorrect sandbox / session ID | Session IDs must be the exact 32-character hex string from the current sandbox's Developer Portal. Opening **New sandbox** creates a new ID. |
+| `unauthorized or duplicate capability claim` | The invite was scoped to a narrower capability list (e.g. `assessment` only) that excludes HIKARI's `numbers.*` claims. Leave the scope blank or include all required capabilities. |
+| Heartbeat expiry (`OFFLINE`) | ENISHI marks an agent offline if no signed heartbeat arrives within **5 seconds** (`heartbeat_lease_secs`). Check network connectivity or that `pause heartbeat` wasn't invoked; restart the heartbeat loop (`listen for tasks`) while the session is still active. |
+| `invalid agent metadata` | Display names must be 2–40 ASCII characters (`A-Z`, `a-z`, `0-9`, space, `-`, `_`, `.`). Use `-` instead of em-dash `—`. |
+
 ## Judge a new task
 
 Enter **Count distinct readings** in the command center and supply `[6,4,6,1]` under Fictional evidence. Compare with `[7,7,7]`. Inspect the signed inputs, actual assignments and result under Trust Receipts. Select the observations task in Attack Arena to challenge the team with the same inputs.
